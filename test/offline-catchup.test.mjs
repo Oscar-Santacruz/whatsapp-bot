@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { setTimeout as esperar } from 'node:timers/promises'
-import { seguirColaOffline } from '../lib/offline-catchup.js'
+import { seguirColaOffline, esMensajeRecuperado } from '../lib/offline-catchup.js'
 
 function socketFalso() {
     const enviados = []
@@ -96,4 +96,13 @@ test('un fallo al pedir el lote no rompe nada y se loguea', async () => {
     await esperar(5)
     assert.equal(lineas.length, 1)
     assert.match(lineas[0], /org-a.*Connection Closed/)
+})
+
+test('esMensajeRecuperado: solo lo offline (append) con atraso desde el piso', () => {
+    assert.equal(esMensajeRecuperado('append', 3 * 3600), true)
+    assert.equal(esMensajeRecuperado('append', 600), true)
+    assert.equal(esMensajeRecuperado('append', 599), false)
+    assert.equal(esMensajeRecuperado('notify', 3 * 3600), false)
+    assert.equal(esMensajeRecuperado('append', 3 * 3600, 0), false)
+    assert.equal(esMensajeRecuperado('append', 30, 20), true)
 })
