@@ -69,6 +69,26 @@ Defaults documentados al lado de cada variable:
 | `ORG_INBOUND_STATUS_EVENTS` | — | orgIds separados por coma que además reciben `message.status` (header `X-Wa-Event: message.status`): `status` `error` con el `errorCode` de WhatsApp cuando el servidor rechaza un envío, y `delivered` la primera vez que llega a alguien. `sendMessage` resuelve sin esperar al servidor, así que sin esto un rechazo no se ve. El rechazo se loguea siempre, para todas las sesiones (`WhatsApp rechazó el envío …`). Hoy: `asemara`. |
 | `BAILEYS_LOG_LEVEL` | `warn` | Nivel del logger de Baileys (pino). En `silent` se perdían los avisos de rechazo (479, 463) y de descifrado. |
 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | — | Para upload de media |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_IDS` | — | Alertas por Telegram. Chat ids separados por coma. |
+| `NTFY_URL` / `NTFY_TOKEN` | — | Alertas push con ntfy (`https://ntfy.sh/<topic-secreto>`). `critical` va con prioridad 5 (suena aunque el celu esté en silencio si la app lo permite). |
+| `ALERT_DISCORD_WEBHOOK_URL` | `DISCORD_WEBHOOK_URL` | Alertas por Discord (`@everyone` en crítico). Sin definir usa el webhook de los batches. |
+| `SLACK_WEBHOOK_URL` | — | Alertas por Slack (incoming webhook). |
+| `RESEND_API_KEY` / `ALERT_EMAIL_TO` / `ALERT_EMAIL_FROM` | — / — / `alertas@resend.dev` | Alertas por email vía Resend. `ALERT_EMAIL_TO` admite varios separados por coma. |
+| `ALERT_WEBHOOK_URL` | — | Webhook genérico: POST JSON `{ bot, level, title, body, at }`. |
+| `ALERT_BOT_NAME` | `whatsapp-bot` | Nombre que encabeza cada alerta. |
+| `HEARTBEAT_URL` | — | Ping de vida cada `HEARTBEAT_INTERVAL_MS` (60 s); `/fail` en crítico. |
+| `AUTO_RESTART_ON_OUTAGE` | `false` | `true` reinicia el proceso ante caída masiva sostenida (ver "Monitoreo y alertas"). Ajustes: `AUTO_RESTART_AFTER_MS` (10 min), `AUTO_RESTART_DOWN_RATIO` (0.5), `AUTO_RESTART_MAX_PER_HOUR` (3). |
+| `SESSION_DOWN_ALERT_MS` / `CRITICAL_MIN_DOWN` / `CRITICAL_DOWN_RATIO` | 5 min / 3 / 0.2 | Umbrales del monitor. También `ALERT_REPEAT_CRITICAL_MS` (10 min), `ALERT_REPEAT_WARNING_MS` (30 min), `CLOSE_STORM_MIN_ORGS` (3), `CLOSE_STORM_WINDOW_MS` (5 min). |
+
+## Monitoreo y alertas (lib/session-monitor.js, lib/alerts.js)
+- **Por qué**: el 30/11/2026 21:17 (PY) las 24 sesiones cayeron con `stream error 405` (versión de WA Web vieja) y nadie se enteró: el reconnect reintentaba en silencio y `/health` seguía en 200.
+- **Qué detecta** (cada `MONITOR_INTERVAL_MS`, 30 s): sesiones **vinculadas** (`creds.me`) caídas hace más de `SESSION_DOWN_ALERT_MS` (5 min) → `warning`; 3 o más caídas, o ≥ 20 % → `critical`; **tormenta** de cierres (≥ 3 sesiones con el mismo código en 5 min, p. ej. 405 o 440) → `critical` sin esperar los 5 min. Un 401 (desvinculada, carpeta borrada) avisa en el momento. Las que esperan QR y las soltadas a otro bot no cuentan.
+- **Cuándo avisa**: al empeorar o cuando cae una sesión nueva; repite cada 10 min en `critical` y cada 30 en `warning` hasta que se arregla; al volver todo, manda `resolved`. También avisa al arrancar el proceso (`ALERT_ON_STARTUP=false` lo apaga) y antes de morir por `uncaughtException`.
+- **Canales**: todos los que tengan env, a la vez y con timeout (uno caído no frena al resto). El WhatsApp no es canal a propósito.
+- **Heartbeat externo** (`HEARTBEAT_URL`, p. ej. Healthchecks.io): ping cada minuto, a `<url>/fail` si está en crítico. Si se cae el proceso o la VM, el ping deja de llegar y avisa Healthchecks: es lo único que cubre "el bot no puede avisar".
+- **Auto-restart** (`AUTO_RESTART_ON_OUTAGE=true`, apagado por defecto): si más de la mitad sigue caída 10 min en crítico, avisa y sale con código 1 para que Docker lo levante (necesita `restart: unless-stopped`/`always`). Tope de 3 por hora guardado en `DATA_DIR/.monitor-restarts.json`; agotado, avisa una vez y no insiste.
+- **Endpoints**: `/health` sigue 200 con la misma forma (lo lee deploy-single) y suma `monitor`. `/health/sessions` (sin token, solo contadores) da 503 en crítico: para UptimeRobot o similar.
+- El Dockerfile tiene `HEALTHCHECK` contra `/health` (detecta event loop colgado). Docker no reinicia un contenedor unhealthy por sí solo.
 
 ## Respuesta citada (lib/quoted.js)
 - `/send` y `/send-batch` aceptan `quotedMessageId`: el texto sale como respuesta a ese mensaje, en todas las sesiones. Baileys cita con `sendMessage(jid, content, { quoted })` (key + message del store, con el `participant` en grupos); puesto dentro del contenido lo ignora. `/send-image` también lo acepta.
