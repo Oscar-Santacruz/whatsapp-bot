@@ -10,6 +10,10 @@ RUN apk add --no-cache --virtual .build-deps python3 make g++ \
 
 COPY . .
 
+# Baileys 7.0.0-rc13 no ackea los <status>: WhatsApp corta cada ~50 min con stream error 500 (Baileys#2858).
+# Falla el build si Baileys cambió y el parche ya no calza (ver scripts/patch-baileys.mjs).
+RUN node scripts/patch-baileys.mjs
+
 ENV PORT=3001
 EXPOSE $PORT
 
