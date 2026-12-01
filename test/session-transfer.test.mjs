@@ -30,7 +30,8 @@ const enviados = []
 let envioLento = null
 let enSendMessage = false
 wa.setBaileysForTest({
-    fetchLatestBaileysVersion: async () => ({ version: [2, 3000, 0] }),
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 0], isLatest: true }),
+    fetchLatestBaileysVersion: async () => ({ version: [2, 3000, 0], isLatest: true }),
     useMultiFileAuthState: async () => ({ state: {}, saveCreds: async () => {} }),
     makeWASocket: () => {
         const ev = new EventEmitter()
