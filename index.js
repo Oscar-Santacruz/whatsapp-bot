@@ -58,6 +58,8 @@ import { countContacts, getContactJids } from './lib/contacts.js'
 import { getProfilePictureCached } from './lib/profile-picture-cache.js'
 import { getGroupMeta, setGroupMeta } from './lib/group-cache.js'
 import { startMemoryMonitor } from './lib/memory-monitor.js'
+import { startSessionMonitor, monitorStatus } from './lib/session-monitor.js'
+import { sendAlert } from './lib/alerts.js'
 
 // Baileys lanza errores síncronos de descifrado Noise dentro de listeners del
 // WebSocket cuando las credenciales guardadas ya no son válidas. Esos errores
@@ -79,7 +81,11 @@ process.on('uncaughtException', (err) => {
         return
     }
     console.error('[fatal] uncaughtException:', err)
-    process.exit(1)
+    // Avisar antes de morir, con tope: si un canal cuelga, Docker igual tiene que reiniciar el contenedor.
+    Promise.race([
+        sendAlert({ level: 'critical', title: 'El bot se cayó (uncaughtException)', body: String(err?.stack ?? err).slice(0, 1500) }),
+        new Promise((r) => setTimeout(r, 5_000)),
+    ]).finally(() => process.exit(1))
 })
 
 process.on('unhandledRejection', (err) => {
@@ -944,12 +950,28 @@ app.get('/groups', requireAuth, async (req, res) => {
     }
 })
 
+// Liveness: 200 mientras el proceso responda. deploy-single (Oracle) y el HEALTHCHECK de Docker leen este
+// endpoint y cuentan `sessions`: no cambiar el status ni la forma, solo se suma `monitor`.
 app.get('/health', (_req, res) => {
     const sessions = Array.from(getAllSessions().entries()).map(([orgId, s]) => ({
         orgId,
         connected: s.isConnected
     }))
-    res.status(200).json({ status: 'ok', sessions })
+    res.status(200).json({ status: 'ok', sessions, monitor: monitorStatus() })
+})
+
+// Para monitores externos (UptimeRobot, Better Stack…): 503 si el monitor de sesiones está en crítico.
+// Sin token, y sin orgIds en la respuesta: solo contadores.
+app.get('/health/sessions', (_req, res) => {
+    const m = monitorStatus()
+    if (!m) return res.status(200).json({ level: 'starting' })
+    res.status(m.level === 'critical' ? 503 : 200).json({
+        level: m.level,
+        linked: m.linked,
+        connected: m.connected,
+        down: m.downOrgs.length,
+        storms: m.storms,
+    })
 })
 
 // ── Inbound webhooks: gestión de configuración por orgId ──────────────────────
@@ -1175,4 +1197,9 @@ app.listen(PORT, () => {
     resumeAllWorkers()
     startPayloadPurge()
     startMemoryMonitor()
+    startSessionMonitor({ getSessions: getAllSessions, isLinked: hasLinkedNumber, isReleased })
+    if (process.env.ALERT_ON_STARTUP !== 'false') {
+        // Un arranque que nadie pidió (OOM, crash, auto-restart) también es noticia.
+        sendAlert({ level: 'info', title: 'Bot arrancado', body: `Proceso nuevo en ${process.env.HOSTNAME ?? 'host desconocido'}.` })
+    }
 })
