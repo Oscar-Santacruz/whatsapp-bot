@@ -4,7 +4,7 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 
-const { getWaVersion, resetWaVersionCache } = await import('../lib/wa-version.js')
+const { getWaVersion, invalidateWaVersion, resetWaVersionCache } = await import('../lib/wa-version.js')
 
 beforeEach(() => resetWaVersionCache())
 
@@ -60,4 +60,23 @@ test('24 sesiones juntas hacen un solo request y después sale del caché', asyn
 
     await getWaVersion(fetchers)
     assert.equal(calls, 1, 'la segunda vuelta sale del caché')
+})
+
+test('un 405 invalida el caché, pero como mucho una vez por minuto', async () => {
+    let revision = 1043857760
+    let calls = 0
+    const fetchers = {
+        fetchLatestWaWebVersion: async () => { calls++; return { version: [2, 3000, revision], isLatest: true } }
+    }
+    assert.deepEqual((await getWaVersion(fetchers)).version, [2, 3000, 1043857760])
+
+    revision = 1056616254
+    assert.equal(invalidateWaVersion(), true)
+    assert.deepEqual((await getWaVersion(fetchers)).version, [2, 3000, 1056616254])
+    assert.equal(calls, 2)
+
+    // Las otras sesiones que caen con 405 en el mismo minuto no vuelven a pedirla.
+    assert.equal(invalidateWaVersion(), false)
+    await getWaVersion(fetchers)
+    assert.equal(calls, 2)
 })
