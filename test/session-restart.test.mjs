@@ -86,6 +86,9 @@ test('restartSession: sin número vinculado → NO_AUTH; reinicio en curso → B
     await assert.rejects(() => wa.restartSession('colgada'), { code: 'BUSY' })
     abrir = true
     await a
+    // Que no quede colgada: su watchdog dispararía durante los tests siguientes y crearía sockets ajenos.
+    await wa.restartSession('colgada')
+    assert.equal(wa.getSession('colgada').isConnected, true)
 })
 
 test('watchdog: una conexión que no llega a open ni a close se cierra y se reintenta sola', async () => {
