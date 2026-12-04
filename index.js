@@ -15,7 +15,8 @@ import {
     replayStoredMessage,
     isReleased,
     releaseSession,
-    loadSession
+    loadSession,
+    restartSession
 } from './lib/whatsapp.js'
 import { exportSessionData, importSessionData, EXPORT_PAGE_MAX } from './lib/session-transfer.js'
 import {
@@ -1064,7 +1065,7 @@ app.get('/api/org-inbound-routes/:orgId', requireAuth, (req, res) => {
 // → export (origen) → import (destino). Nada de esto corre solo: lo llama el operador, sesión por sesión.
 // Nunca hay dos bots con la sesión activa: release cierra antes de que el otro cargue.
 
-const STATUS_POR_CODIGO = { NO_SESSION: 404, NOT_CONNECTED: 409, NO_AUTH: 404, ALREADY_LOADED: 409, BUSY: 409, RENAME_FAILED: 500 }
+const STATUS_POR_CODIGO = { NO_SESSION: 404, NOT_CONNECTED: 409, NO_AUTH: 404, ALREADY_LOADED: 409, RELEASED: 409, BUSY: 409, RENAME_FAILED: 500 }
 // El mismo criterio que getAuthPath (lib/whatsapp.js): sin `/` ni `..`, el orgId arma rutas de disco.
 const ORG_ID_SESION = /^[A-Za-z0-9_-]{1,64}$/
 const orgIdDelBody = (req) => (typeof req.body?.orgId === 'string' ? req.body.orgId : '')
@@ -1122,6 +1123,18 @@ app.post('/api/session/import', requireAuth, (req, res) => {
     } catch (e) {
         console.error(`[/api/session/import ${orgId}] ${e.message}`)
         res.status(500).json({ error: 'No se pudo escribir la base' })
+    }
+})
+
+// Reinicio por org, sin logout ni borrar credenciales: cura una sesión colgada en "conectando" sin tocar
+// las demás ni el contenedor.
+app.post('/api/session/restart', requireAuth, async (req, res) => {
+    const orgId = orgIdDelBody(req)
+    if (!ORG_ID_SESION.test(orgId)) return res.status(400).json({ error: 'Invalid orgId' })
+    try {
+        res.status(200).json({ ok: true, ...(await restartSession(orgId)) })
+    } catch (e) {
+        responderErrorSesion(res, '/api/session/restart', orgId, e)
     }
 })
 
