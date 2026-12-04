@@ -139,3 +139,26 @@ test('aviso a Discord: una sola vez cuando lleva más del tope sin conectar', as
     assert.equal(avisos.length, 1)
     assert.equal(avisos[0].orgId, 'muda')
 })
+
+test('un aviso a Discord colgado no demora la reconexión: se reconecta primero y el aviso va sin esperarse', async () => {
+    vincular('lenta')
+    await wa.connectToWhatsApp('lenta')
+    await hasta(() => wa.getSession('lenta').isConnected)
+    wa.getSession('lenta').sock.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: 503 } } } })
+    // Sin reconnect pendiente y con la caída ya vieja: el barrido la reconecta y además avisa.
+    clearTimeout(wa.getSession('lenta').reconnectTimer)
+    wa.getSession('lenta').reconnectTimer = null
+
+    let avisoLlamado = false
+    const colgado = () => { avisoLlamado = true; return new Promise(() => {}) } // Discord que nunca responde
+    const r = await Promise.race([
+        wa.sweepSessions({ now: Date.now() + 400_000, notify: colgado, config: CFG }),
+        esperar(1000).then(() => 'bloqueado'),
+    ])
+    assert.notEqual(r, 'bloqueado', 'sweepSessions no puede esperar al aviso')
+    assert.deepEqual(r.reconectadas, ['lenta'])
+    assert.equal(avisoLlamado, true)
+    assert.ok(wa.getSession('lenta').reconnectTimer, 'el reintento quedó programado')
+    await hasta(() => wa.getSession('lenta').isConnected)
+    assert.equal(wa.getSession('lenta').isConnected, true)
+})
