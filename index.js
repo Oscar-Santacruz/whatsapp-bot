@@ -16,7 +16,8 @@ import {
     isReleased,
     releaseSession,
     loadSession,
-    restartSession
+    restartSession,
+    startSessionSweep
 } from './lib/whatsapp.js'
 import { exportSessionData, importSessionData, EXPORT_PAGE_MAX } from './lib/session-transfer.js'
 import {
@@ -1188,4 +1189,5 @@ app.listen(PORT, () => {
     resumeAllWorkers()
     startPayloadPurge()
     startMemoryMonitor()
+    startSessionSweep()
 })
