@@ -58,6 +58,8 @@ import { countContacts, getContactJids } from './lib/contacts.js'
 import { getProfilePictureCached } from './lib/profile-picture-cache.js'
 import { getGroupMeta, setGroupMeta } from './lib/group-cache.js'
 import { startMemoryMonitor } from './lib/memory-monitor.js'
+import { montarMcp } from './lib/mcp.js'
+import { servirPaginaVincular } from './lib/pagina-vincular.js'
 
 // Baileys lanza errores síncronos de descifrado Noise dentro de listeners del
 // WebSocket cuando las credenciales guardadas ya no son válidas. Esos errores
@@ -943,6 +945,14 @@ app.get('/groups', requireAuth, async (req, res) => {
         return res.status(500).json({ error: err?.message ?? 'Internal error' })
     }
 })
+
+// Página para vincular un número con QR o código desde el navegador. No trae secretos: pide el API_TOKEN
+// y llama a /api/connect, /api/status y /api/pair (ver lib/pagina-vincular.js).
+app.get('/vincular', servirPaginaVincular)
+
+// MCP de solo lectura sobre message_store (lib/mcp.js). Token propio (MCP_TOKEN) y solo las sesiones de
+// MCP_ORG_IDS; sin esas dos variables responde 404.
+montarMcp(app)
 
 app.get('/health', (_req, res) => {
     const sessions = Array.from(getAllSessions().entries()).map(([orgId, s]) => ({
