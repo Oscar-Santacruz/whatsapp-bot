@@ -69,6 +69,16 @@ Defaults documentados al lado de cada variable:
 | `ORG_INBOUND_STATUS_EVENTS` | — | orgIds separados por coma que además reciben `message.status` (header `X-Wa-Event: message.status`): `status` `error` con el `errorCode` de WhatsApp cuando el servidor rechaza un envío, y `delivered` la primera vez que llega a alguien. `sendMessage` resuelve sin esperar al servidor, así que sin esto un rechazo no se ve. El rechazo se loguea siempre, para todas las sesiones (`WhatsApp rechazó el envío …`). Hoy: `asemara`. |
 | `BAILEYS_LOG_LEVEL` | `warn` | Nivel del logger de Baileys (pino). En `silent` se perdían los avisos de rechazo (479, 463) y de descifrado. |
 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | — | Para upload de media |
+| `PRIVATE_ORG_IDS` | — | orgIds separados por coma cuyas conversaciones no salen del bot: ningún webhook (clásico ni omnichannel, tampoco `/api/admin/replay`) y el history sync del vínculo se guarda en `message_store` en vez de reenviarse. Para sesiones que solo se leen por el MCP. **Tiene que estar antes de vincular**: si no, el primer history sync ya viaja al destino por defecto (flota). |
+| `MCP_TOKEN` | — | Token del MCP de solo lectura (`/mcp`), distinto de `API_TOKEN`. Sin él, `/mcp` responde 404. |
+| `MCP_ORG_IDS` | — | orgIds separados por coma que el MCP puede leer. Cualquier otra sesión no existe para él. Sin él, `/mcp` responde 404. |
+| `MCP_TIMEZONE` | `America/Asuncion` | Zona en la que el MCP muestra las horas. |
+
+## Vincular desde el navegador y MCP de solo lectura (lib/pagina-vincular.js, lib/mcp.js, lib/private-orgs.js)
+- `GET /vincular[?org=<orgId>]`: página sin secretos que pide el `API_TOKEN` y con él llama a `/api/connect` + `/api/status/:orgId` (QR) o a `/api/pair` (código). El token queda en la memoria de la pestaña, nunca en la URL. En Oracle el bot escucha solo en `127.0.0.1:3005`: se abre con un túnel SSH (`ssh -L 3005:127.0.0.1:3005 …` y `http://localhost:3005/vincular`).
+- `POST /mcp` y `POST /mcp/:token`: MCP por *streamable HTTP* sin estado (JSON-RPC, respuesta `application/json`, sin SSE ni sesión). Token por `Authorization: Bearer` o en la ruta, para clientes que solo piden la URL (conectores propios de Claude): en ese caso **la URL es la contraseña** y no puede quedar en ningún access log.
+- Herramientas, todas de solo lectura y solo sobre `message_store` de las sesiones de `MCP_ORG_IDS`: `listar_chats`, `leer_chat`, `buscar_mensajes`. No hay ninguna que mande, marque como leído, borre ni consulte a WhatsApp. **No agregar herramientas que escriban a este endpoint.**
+- `message_store` guarda además `push_name`, `sent_at` (hora de envío en ms) y `remote_jid_alt` (el número cuando el chat llegó como `@lid`), y tiene el índice `idx_msg_store_org_chat (org_id, remote_jid, created_at)`. El MCP junta el chat `@lid` con el del número usando `remote_jid_alt`. La ventana sigue siendo de 7 días.
 
 ## Respuesta citada (lib/quoted.js)
 - `/send` y `/send-batch` aceptan `quotedMessageId`: el texto sale como respuesta a ese mensaje, en todas las sesiones. Baileys cita con `sendMessage(jid, content, { quoted })` (key + message del store, con el `participant` en grupos); puesto dentro del contenido lo ignora. `/send-image` también lo acepta.
