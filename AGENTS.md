@@ -73,12 +73,33 @@ Defaults documentados al lado de cada variable:
 | `MCP_TOKEN` | — | Token del MCP de solo lectura (`/mcp`), distinto de `API_TOKEN`. Sin él, `/mcp` responde 404. |
 | `MCP_ORG_IDS` | — | orgIds separados por coma que el MCP puede leer. Cualquier otra sesión no existe para él. Sin él, `/mcp` responde 404. |
 | `MCP_TIMEZONE` | `America/Asuncion` | Zona en la que el MCP muestra las horas. |
+| `RATE_LIMIT_TRUST_PROXY` | `loopback, linklocal, uniquelocal` | Valor de `trust proxy` de Express: de quién se cree `X-Forwarded-For` para saber la IP del pedido. Con el default, solo de una dirección local o privada (el balanceador de Render, los contenedores de Oracle). |
+| `RATE_LIMIT_AUTH_FALLOS` | `10` | Respuestas 401 (API o MCP) que aguanta una IP por ventana. Pasado eso, esa IP recibe 429 en todo (salvo `/health`) y gana una prueba más cada `ventana / fallos`. `0` lo apaga. |
+| `RATE_LIMIT_AUTH_VENTANA_S` | `900` | Ventana de esos fallos, en segundos. |
+| `RATE_LIMIT_ENVIO_POR_MIN` | `300` | Por org: `/send`, `/send-image`, `/send-document`, `/send-video`, `/send-audio`, `/send-sticker`, `/send-location`, `/send-batch`, `/delete`, `/publish-status`. |
+| `RATE_LIMIT_SEND_SYNC_POR_MIN` | `10` | Por org: `/send-sync` (sin cola ni anti-ban). |
+| `RATE_LIMIT_PRESENCIA_POR_MIN` | `120` | Por org: `/presence`. |
+| `RATE_LIMIT_CONSULTA_WA_POR_MIN` | `60` | Por org: `/profile-picture`, `/groups`, `/group-participants` (le preguntan a WhatsApp). |
+| `RATE_LIMIT_LECTURA_POR_MIN` | `3000` | Por org: lecturas de la base (`/api/status`, `/api/job`, `/api/batch`, `/api/queue*`, `/api/contacts`, los GET de ajustes, rutas y webhooks, `/api/admin/message-store`, `/api/session/export`). |
+| `RATE_LIMIT_CONFIG_POR_MIN` | `30` | Por org: `PUT /api/org-inbound-routes`, `PUT /api/org-settings`, `POST`/`DELETE /api/inbound-webhooks`, `/api/queue/cancel`, `/api/admin/replay`, `/api/session/import`. |
+| `RATE_LIMIT_SESION_POR_MIN` | `20` | Por org: `/api/connect`, `/logout`, `/api/session/release`, `/api/session/load`. |
+| `RATE_LIMIT_PAIR_POR_10_MIN` | `5` | Por org, cada 10 minutos: `/api/pair`. |
+| `RATE_LIMIT_MCP_POR_MIN` | `120` | `/mcp` con el token bueno (un solo cupo). |
 
 ## Vincular desde el navegador y MCP de solo lectura (lib/pagina-vincular.js, lib/mcp.js, lib/private-orgs.js)
 - `GET /vincular[?org=<orgId>]`: página sin secretos que pide el `API_TOKEN` y con él llama a `/api/connect` + `/api/status/:orgId` (QR) o a `/api/pair` (código). El token queda en la memoria de la pestaña, nunca en la URL. En Oracle el bot escucha solo en `127.0.0.1:3005`: se abre con un túnel SSH (`ssh -L 3005:127.0.0.1:3005 …` y `http://localhost:3005/vincular`).
 - `POST /mcp` y `POST /mcp/:token`: MCP por *streamable HTTP* sin estado (JSON-RPC, respuesta `application/json`, sin SSE ni sesión). Token por `Authorization: Bearer` o en la ruta, para clientes que solo piden la URL (conectores propios de Claude): en ese caso **la URL es la contraseña** y no puede quedar en ningún access log.
 - Herramientas, todas de solo lectura y solo sobre `message_store` de las sesiones de `MCP_ORG_IDS`: `listar_chats`, `leer_chat`, `buscar_mensajes`. No hay ninguna que mande, marque como leído, borre ni consulte a WhatsApp. **No agregar herramientas que escriban a este endpoint.**
 - `message_store` guarda además `push_name`, `sent_at` (hora de envío en ms) y `remote_jid_alt` (el número cuando el chat llegó como `@lid`), y tiene el índice `idx_msg_store_org_chat (org_id, remote_jid, created_at)`. El MCP junta el chat `@lid` con el del número usando `remote_jid_alt`. La ventana sigue siendo de 7 días.
+
+## Límites de tasa de entrada (lib/rate-limit.js)
+- Lo que pasa un límite responde **429 con `Retry-After`** (segundos) y `{ code: 'RATE_LIMITED', error, retryAfter }`. Es distinto del anti-ban de la cola (abajo): ese espacia lo que **sale** a WhatsApp y nunca rechaza; esto frena lo que **entra**.
+- En memoria y sin dependencias, porque el bot corre una sola instancia (nunca dos con la misma sesión). Un reinicio pone los contadores en cero.
+- Cada límite es un balde de fichas: deja pasar una ráfaga de hasta el máximo y después sostiene ese máximo por ventana. Con el env en `0`, ese límite se apaga.
+- **Token inválido, por IP**: tras `RATE_LIMIT_AUTH_FALLOS` respuestas 401 (API o MCP), la IP recibe 429 en todo salvo `/health`, también con el token bueno: si el bloqueo dejara pasar el token correcto, el que adivina seguiría a la misma velocidad y sabría cuándo acertó. El bloqueo se loguea una vez (`[rate-limit] <ip> bloqueada`), nunca el token. Corre antes del body parser. La IP sale de `X-Forwarded-For` solo si quien conecta es local o privado (`RATE_LIMIT_TRUST_PROXY`): si en Render todos los pedidos aparecieran con la misma IP (el log del bloqueo la muestra), un atacante podría bloquear a flota; ahí se ajusta esa variable o se sube el tope.
+- **Con token, por categoría y org** (orgId del path, del body o del query; sin orgId, un balde común): va después de `requireAuth`, así un pedido sin token no gasta el cupo de nadie. Flota y KuSystem comparten `API_TOKEN`, por eso el cupo es por org y no por token. Categorías y números en la tabla de env. Los números están muy por encima del uso real: flota encola los recordatorios de cobranza de a uno y esperando cada respuesta, y KuSystem sondea `/api/job` cada 600 ms por envío durante 15 s. El aviso se loguea una vez por balde (`[rate-limit] <categoría> <orgId>`).
+- `API_TOKEN` se compara en tiempo constante (sobre hashes, como el del MCP).
+- Fuera de este módulo: `/publish-status` tiene además su anti-ban propio (`WA_STATUS_MAX_PER_HOUR` 5, `WA_STATUS_MAX_PER_DAY` 20, en `lib/queue.js`), que responde 429 con `Retry-After` de la ventana entera (3600 u 86400). El 429 que devuelve WhatsApp en `/profile-picture` sale con `Retry-After: 60`.
 
 ## Respuesta citada (lib/quoted.js)
 - `/send` y `/send-batch` aceptan `quotedMessageId`: el texto sale como respuesta a ese mensaje, en todas las sesiones. Baileys cita con `sendMessage(jid, content, { quoted })` (key + message del store, con el `participant` en grupos); puesto dentro del contenido lo ignora. `/send-image` también lo acepta.
