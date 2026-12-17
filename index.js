@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import crypto from 'crypto'
 import express from 'express'
 import cors from 'cors'
 import qrcode_web from 'qrcode'
@@ -60,6 +61,7 @@ import { getGroupMeta, setGroupMeta } from './lib/group-cache.js'
 import { startMemoryMonitor } from './lib/memory-monitor.js'
 import { montarMcp } from './lib/mcp.js'
 import { servirPaginaVincular } from './lib/pagina-vincular.js'
+import { bloqueoPorFallosDeAuth, limitar } from './lib/rate-limit.js'
 
 // Baileys lanza errores síncronos de descifrado Noise dentro de listeners del
 // WebSocket cuando las credenciales guardadas ya no son válidas. Esos errores
@@ -89,7 +91,13 @@ process.on('unhandledRejection', (err) => {
 })
 
 const app = express()
+// De quién es el pedido (para el límite de intentos con token inválido, lib/rate-limit.js): se cree en
+// X-Forwarded-For solo si quien conecta es una dirección privada o local, o sea el balanceador de Render o
+// los contenedores de Oracle; desde internet nadie puede elegir su IP con ese header.
+app.set('trust proxy', process.env.RATE_LIMIT_TRUST_PROXY || 'loopback, linklocal, uniquelocal')
 app.use(cors())
+// Antes del body parser: a una IP bloqueada no se le lee ni el cuerpo (hasta 50 MB).
+app.use(bloqueoPorFallosDeAuth)
 app.use(express.json({ limit: '50mb' }))
 
 const PORT = process.env.PORT || 3001
@@ -97,17 +105,25 @@ const API_TOKEN = process.env.API_TOKEN || 'test-secret-local'
 
 setSocketProvider(getSession)
 
+// En tiempo constante y sobre hashes (no filtra ni el largo), como el token del MCP.
+const hashToken = (v) => crypto.createHash('sha256').update(String(v)).digest()
+const API_AUTH_HASH = hashToken(`Bearer ${API_TOKEN}`)
+
 const requireAuth = (req, res, next) => {
     const authHeader = req.headers.authorization
-    if (!authHeader || authHeader !== `Bearer ${API_TOKEN}`) {
+    if (typeof authHeader !== 'string' || !crypto.timingSafeEqual(hashToken(authHeader), API_AUTH_HASH)) {
         return res.status(401).json({ error: 'Unauthorized. Invalid API Token.' })
     }
     next()
 }
 
+// Token y, después, el límite de tasa de la categoría por org (lib/rate-limit.js): un pedido sin token no
+// gasta el cupo de nadie.
+const auth = (categoria) => [requireAuth, limitar(categoria)]
+
 const RELEASED_MSG = 'La sesión se soltó a otro bot. Para traerla de vuelta: POST /api/session/load.'
 
-app.post('/api/connect', requireAuth, async (req, res) => {
+app.post('/api/connect', auth('sesion'), async (req, res) => {
     try {
         const { orgId } = req.body
         if (!orgId) return res.status(400).json({ error: 'Missing orgId' })
@@ -139,7 +155,7 @@ app.post('/api/connect', requireAuth, async (req, res) => {
  * reconectando): pedir un código borra la sesión guardada, así que primero
  * hay que hacer /logout de forma explícita.
  */
-app.post('/api/pair', requireAuth, async (req, res) => {
+app.post('/api/pair', auth('pair'), async (req, res) => {
     try {
         const { orgId, phone } = req.body
         if (!orgId) return res.status(400).json({ error: 'Missing orgId' })
@@ -178,7 +194,7 @@ app.post('/api/pair', requireAuth, async (req, res) => {
 // `inboundRouted`: si el webhook omnichannel de la org tiene ruta propia (env o
 // registrada) o cae al destino por defecto. La app lo mira para saber si tiene
 // que registrar la suya (PUT /api/org-inbound-routes/:orgId).
-app.get('/api/status/:orgId', requireAuth, async (req, res) => {
+app.get('/api/status/:orgId', auth('lectura'), async (req, res) => {
     const { orgId } = req.params
     if (!orgId) return res.status(400).json({ error: 'Missing orgId' })
 
@@ -232,7 +248,7 @@ app.get('/api/status/:orgId', requireAuth, async (req, res) => {
 })
 
 // TEST ONLY — envío sync sin queue ni delay anti-ban
-app.post('/send-sync', requireAuth, async (req, res) => {
+app.post('/send-sync', auth('send-sync'), async (req, res) => {
     try {
         const { phone, message, orgId } = req.body
         if (!phone || !message || !orgId) {
@@ -264,7 +280,7 @@ app.post('/send-sync', requireAuth, async (req, res) => {
 // `quotedJobId` que no es un número de envío se ignora: el mensaje sale igual, sin cita.
 const envioCitado = (valor) => (Number.isInteger(valor) && valor > 0 ? valor : null)
 
-app.post('/send', requireAuth, async (req, res) => {
+app.post('/send', auth('envio'), async (req, res) => {
     try {
         const { phone, message, orgId, quotedMessageId, quotedJobId } = req.body
         if (!phone || !message || !orgId) {
@@ -291,7 +307,7 @@ app.post('/send', requireAuth, async (req, res) => {
  * entre uno y otro) y devuelve su `jobId`, que se sigue con GET /api/job/:jobId. Tope de 200 por llamada.
  * `jid` tiene que ser el chat completo (`...@g.us` o `...@s.whatsapp.net`), el mismo donde salió el mensaje.
  */
-app.post('/delete', requireAuth, (req, res) => {
+app.post('/delete', auth('envio'), (req, res) => {
     try {
         const { orgId, items } = req.body ?? {}
         if (typeof orgId !== 'string' || !orgId || !Array.isArray(items) || items.length === 0 || items.length > 200) {
@@ -317,7 +333,7 @@ app.post('/delete', requireAuth, (req, res) => {
  * ('cancelado a mano') y no sale. No hace falta que la sesión esté conectada: sirve justamente para limpiar
  * antes de volver a vincularla. Lo que está `sending` en ese momento no se toca.
  */
-app.post('/api/queue/cancel', requireAuth, (req, res) => {
+app.post('/api/queue/cancel', auth('config'), (req, res) => {
     try {
         const { orgId, jobId } = req.body ?? {}
         if (typeof orgId !== 'string' || !orgId) return res.status(400).json({ error: 'orgId requerido' })
@@ -337,7 +353,7 @@ app.post('/api/queue/cancel', requireAuth, (req, res) => {
 })
 
 /** GET /api/queue-summary → [{ orgId, pending, sending, oldest }]: cuánto espera por sesión. */
-app.get('/api/queue-summary', requireAuth, (_req, res) => {
+app.get('/api/queue-summary', auth('lectura'), (_req, res) => {
     try {
         res.json({ orgs: queueSummary() })
     } catch (error) {
@@ -347,7 +363,7 @@ app.get('/api/queue-summary', requireAuth, (_req, res) => {
 })
 
 /** GET /api/queue/:orgId → los envíos pendientes o saliendo de esa sesión, sin el archivo y con el texto recortado. */
-app.get('/api/queue/:orgId', requireAuth, (req, res) => {
+app.get('/api/queue/:orgId', auth('lectura'), (req, res) => {
     try {
         res.json({ jobs: listQueue(req.params.orgId) })
     } catch (error) {
@@ -357,16 +373,16 @@ app.get('/api/queue/:orgId', requireAuth, (req, res) => {
 })
 
 /** GET /api/org-settings → la configuración de las sesiones que tienen alguna (las demás, todo apagado). */
-app.get('/api/org-settings', requireAuth, (_req, res) => {
+app.get('/api/org-settings', auth('lectura'), (_req, res) => {
     res.json({ orgs: listOrgSettings() })
 })
 
-app.get('/api/org-settings/:orgId', requireAuth, (req, res) => {
+app.get('/api/org-settings/:orgId', auth('lectura'), (req, res) => {
     res.json(getOrgSettings(req.params.orgId))
 })
 
 /** PUT /api/org-settings/:orgId  { reenviarRechazos: boolean } */
-app.put('/api/org-settings/:orgId', requireAuth, (req, res) => {
+app.put('/api/org-settings/:orgId', auth('config'), (req, res) => {
     const { reenviarRechazos } = req.body ?? {}
     if (typeof reenviarRechazos !== 'boolean') return res.status(400).json({ error: 'reenviarRechazos: boolean' })
     const settings = setOrgSettings(req.params.orgId, { reenviarRechazos })
@@ -381,7 +397,7 @@ app.put('/api/org-settings/:orgId', requireAuth, (req, res) => {
 // indicador solo a los ~25 s, o antes con `paused` o con el mensaje real.
 const PRESENCE_STATES = new Set(['composing', 'recording', 'paused', 'available'])
 
-app.post('/presence', requireAuth, async (req, res) => {
+app.post('/presence', auth('presencia'), async (req, res) => {
     try {
         const { phone, orgId } = req.body
         const state = req.body.state ?? 'composing'
@@ -407,7 +423,7 @@ app.post('/presence', requireAuth, async (req, res) => {
     }
 })
 
-app.post('/send-document', requireAuth, async (req, res) => {
+app.post('/send-document', auth('envio'), async (req, res) => {
     try {
         const { phone, file, fileName, mimetype, orgId } = req.body
         if (!phone || !file || !fileName || !orgId) {
@@ -427,7 +443,7 @@ app.post('/send-document', requireAuth, async (req, res) => {
     }
 })
 
-app.post('/send-image', requireAuth, async (req, res) => {
+app.post('/send-image', auth('envio'), async (req, res) => {
     try {
         const { phone, file, mimetype, caption, orgId, quotedMessageId, quotedJobId } = req.body
         if (!phone || !file || !orgId) {
@@ -451,7 +467,7 @@ app.post('/send-image', requireAuth, async (req, res) => {
     }
 })
 
-app.post('/send-video', requireAuth, async (req, res) => {
+app.post('/send-video', auth('envio'), async (req, res) => {
     try {
         const { phone, file, mimetype, caption, gifPlayback, orgId } = req.body
         if (!phone || !file || !orgId) {
@@ -471,7 +487,7 @@ app.post('/send-video', requireAuth, async (req, res) => {
     }
 })
 
-app.post('/send-audio', requireAuth, async (req, res) => {
+app.post('/send-audio', auth('envio'), async (req, res) => {
     try {
         const { phone, file, mimetype, orgId } = req.body
         if (!phone || !file || !orgId) {
@@ -491,7 +507,7 @@ app.post('/send-audio', requireAuth, async (req, res) => {
     }
 })
 
-app.post('/send-sticker', requireAuth, async (req, res) => {
+app.post('/send-sticker', auth('envio'), async (req, res) => {
     try {
         const { phone, file, mimetype, orgId } = req.body
         if (!phone || !file || !orgId) {
@@ -530,7 +546,7 @@ const textoOpcional = (valor) =>
  *   name       string? — título de la tarjeta (el nombre del local)
  *   address    string? — renglón de abajo (la dirección)
  */
-app.post('/send-location', requireAuth, async (req, res) => {
+app.post('/send-location', auth('envio'), async (req, res) => {
     try {
         const { phone, latitude, longitude, name, address, orgId } = req.body
         if (!phone || !orgId) {
@@ -573,7 +589,7 @@ app.post('/send-location', requireAuth, async (req, res) => {
  *   backgroundColor string?  — color de fondo, solo estado de texto
  *   font            number?  — fuente, solo estado de texto
  */
-app.post('/publish-status', requireAuth, async (req, res) => {
+app.post('/publish-status', auth('envio'), async (req, res) => {
     try {
         const { orgId, recipients, toAllContacts, message, file, mimetype, backgroundColor, font } = req.body
         if (!orgId) {
@@ -608,6 +624,8 @@ app.post('/publish-status', requireAuth, async (req, res) => {
         // Anti-ban: limita cuántos estados se publican por ventana de tiempo.
         const rl = checkStatusRateLimit(orgId)
         if (!rl.ok) {
+            // Cota de arriba: pasada la ventana entera, seguro que hay lugar.
+            res.set('Retry-After', String(rl.scope === 'hour' ? 3600 : 86400))
             return res.status(429).json({ error: `Status rate limit reached (${rl.count}/${rl.limit} per ${rl.scope})` })
         }
 
@@ -624,7 +642,7 @@ app.post('/publish-status', requireAuth, async (req, res) => {
  * Cantidad de contactos sincronizados para esa sesión. Lo usa el cliente para
  * mostrar "publicar a N contactos" antes de disparar el estado a toda la libreta.
  */
-app.get('/api/contacts/:orgId', requireAuth, (req, res) => {
+app.get('/api/contacts/:orgId', auth('lectura'), (req, res) => {
     try {
         const { orgId } = req.params
         res.json({ orgId, count: countContacts(orgId) })
@@ -640,7 +658,7 @@ app.get('/api/contacts/:orgId', requireAuth, (req, res) => {
  * Solo lectura. Lista lo que el bot guardó en `message_store` (hora de llegada en [from, to)), con el
  * mensaje completo. Para auditar una ventana en la que el destino del webhook no persistió.
  */
-app.get('/api/admin/message-store', requireAuth, (req, res) => {
+app.get('/api/admin/message-store', auth('lectura'), (req, res) => {
     try {
         const parse = (v) => {
             if (v == null || v === '') return NaN
@@ -669,7 +687,7 @@ app.get('/api/admin/message-store', requireAuth, (req, res) => {
  * dice qué encontraría. El SAAS guarda cada mensaje sin contestar (payload `replay`) y es idempotente por
  * (org, messageId), así que correrlo dos veces no duplica.
  */
-app.post('/api/admin/replay', requireAuth, async (req, res) => {
+app.post('/api/admin/replay', auth('config'), async (req, res) => {
     try {
         const items = req.body?.items
         const dryRun = req.body?.dryRun !== false
@@ -726,7 +744,7 @@ app.post('/api/admin/replay', requireAuth, async (req, res) => {
  *     sticker   object?  — { base64, mimetype }
  *     metadata  object?  — opaque JSON returned as-is in the callback per message
  */
-app.post('/send-batch', requireAuth, async (req, res) => {
+app.post('/send-batch', auth('envio'), async (req, res) => {
     try {
         const { orgId, messages, callbackUrl = null } = req.body
         if (!orgId || !Array.isArray(messages) || messages.length === 0) {
@@ -803,7 +821,7 @@ app.post('/send-batch', requireAuth, async (req, res) => {
 })
 
 // GET /api/job/:jobId?orgId=<...> -> { status, error, messageId }
-app.get('/api/job/:jobId', requireAuth, (req, res) => {
+app.get('/api/job/:jobId', auth('lectura'), (req, res) => {
     const jobId = Number(req.params.jobId)
     const orgId = String(req.query.orgId || '')
     if (!Number.isInteger(jobId) || jobId <= 0 || !orgId) {
@@ -814,7 +832,7 @@ app.get('/api/job/:jobId', requireAuth, (req, res) => {
     res.json(job)
 })
 
-app.get('/api/batch/:batchId', requireAuth, (req, res) => {
+app.get('/api/batch/:batchId', auth('lectura'), (req, res) => {
     const batch = getBatch(req.params.batchId)
     if (!batch) return res.status(404).json({ error: 'Batch not found' })
     res.json(batch)
@@ -826,7 +844,7 @@ app.get('/api/batch/:batchId', requireAuth, (req, res) => {
 // cuando el usuario aprieta "Actualizar foto" (con `force=1`) o cuando todavía
 // no tiene la URL en cache local. Sirve siempre desde el caché del bot salvo
 // que `force=1` o que el TTL haya expirado.
-app.get('/profile-picture', requireAuth, async (req, res) => {
+app.get('/profile-picture', auth('consulta-wa'), async (req, res) => {
     try {
         const { orgId, jid } = req.query
         const force = req.query.force === '1' || req.query.force === 'true'
@@ -851,6 +869,8 @@ app.get('/profile-picture', requireAuth, async (req, res) => {
     } catch (err) {
         const statusCode = err?.output?.statusCode ?? err?.status ?? null
         if (statusCode === 429) {
+            // WhatsApp no dice cuánto esperar: un minuto, como el resto de las consultas a WhatsApp.
+            res.set('Retry-After', '60')
             return res.status(429).json({ error: 'WhatsApp rate limit' })
         }
         console.error(`[/profile-picture] Error:`, err?.message ?? err)
@@ -862,7 +882,7 @@ app.get('/profile-picture', requireAuth, async (req, res) => {
 //
 // Devuelve la lista de JIDs de los participantes del grupo.
 // Usa el caché de groupMetadata (TTL 5 min); solo llama a Baileys si expiró.
-app.get('/group-participants', requireAuth, async (req, res) => {
+app.get('/group-participants', auth('consulta-wa'), async (req, res) => {
     try {
         const { orgId, jid } = req.query
         if (!orgId || !jid) {
@@ -905,7 +925,7 @@ app.get('/group-participants', requireAuth, async (req, res) => {
 // org sin webhook la lista quedaba vacía para siempre.
 //
 // Distinto de /group-participants, que responde por UN grupo que ya conocés.
-app.get('/groups', requireAuth, async (req, res) => {
+app.get('/groups', auth('consulta-wa'), async (req, res) => {
     try {
         const { orgId } = req.query
         if (!orgId) {
@@ -971,7 +991,7 @@ app.get('/health', (_req, res) => {
 // Una org sin fila acá tiene el comportamiento previo: los mensajes entrantes
 // solo se guardan en message_store y nadie los consume.
 
-app.post('/api/inbound-webhooks', requireAuth, (req, res) => {
+app.post('/api/inbound-webhooks', auth('config'), (req, res) => {
     try {
         const { orgId, url, secret, enabled = true } = req.body
         if (!orgId || !url || !secret) {
@@ -991,7 +1011,7 @@ app.post('/api/inbound-webhooks', requireAuth, (req, res) => {
     }
 })
 
-app.get('/api/inbound-webhooks/:orgId', requireAuth, (req, res) => {
+app.get('/api/inbound-webhooks/:orgId', auth('lectura'), (req, res) => {
     try {
         const wh = getInboundWebhook(req.params.orgId)
         if (!wh) return res.status(404).json({ error: 'Not found' })
@@ -1008,7 +1028,7 @@ app.get('/api/inbound-webhooks/:orgId', requireAuth, (req, res) => {
     }
 })
 
-app.delete('/api/inbound-webhooks/:orgId', requireAuth, (req, res) => {
+app.delete('/api/inbound-webhooks/:orgId', auth('config'), (req, res) => {
     try {
         deleteInboundWebhook(req.params.orgId)
         res.status(200).json({ ok: true })
@@ -1028,7 +1048,7 @@ app.delete('/api/inbound-webhooks/:orgId', requireAuth, (req, res) => {
 //
 // ORG_INBOUND_ROUTES sigue mandando: si la org está ahí, la registrada no rige.
 
-app.put('/api/org-inbound-routes/:orgId', requireAuth, (req, res) => {
+app.put('/api/org-inbound-routes/:orgId', auth('config'), (req, res) => {
     try {
         const { orgId } = req.params
         if (!esOrgIdRegistrable(orgId)) return res.status(400).json({ error: 'Invalid orgId' })
@@ -1057,7 +1077,7 @@ app.put('/api/org-inbound-routes/:orgId', requireAuth, (req, res) => {
     }
 })
 
-app.get('/api/org-inbound-routes/:orgId', requireAuth, (req, res) => {
+app.get('/api/org-inbound-routes/:orgId', auth('lectura'), (req, res) => {
     try {
         const { orgId } = req.params
         if (!esOrgIdRegistrable(orgId)) return res.status(400).json({ error: 'Invalid orgId' })
@@ -1084,7 +1104,7 @@ const responderErrorSesion = (res, ruta, orgId, e) => {
     res.status(status).json({ code: e.code ?? 'ERROR', error: e.message })
 }
 
-app.post('/api/session/release', requireAuth, async (req, res) => {
+app.post('/api/session/release', auth('sesion'), async (req, res) => {
     const orgId = orgIdDelBody(req)
     if (!ORG_ID_SESION.test(orgId)) return res.status(400).json({ error: 'Invalid orgId' })
     try {
@@ -1098,7 +1118,7 @@ app.post('/api/session/release', requireAuth, async (req, res) => {
 // (`?after=<nextAfter>`): cada envío puede traer un archivo entero y el contenedor tiene 512 MB.
 // `routeSource` avisa si la ruta de la org sale de ORG_INBOUND_ROUTES: esa no viaja, hay que cargarla en el
 // env del otro bot o la org cae al destino por defecto.
-app.get('/api/session/export/:orgId', requireAuth, (req, res) => {
+app.get('/api/session/export/:orgId', auth('lectura'), (req, res) => {
     const { orgId } = req.params
     if (!ORG_ID_SESION.test(orgId)) return res.status(400).json({ error: 'Invalid orgId' })
     const after = Number.parseInt(req.query.after ?? '0', 10)
@@ -1115,7 +1135,7 @@ app.get('/api/session/export/:orgId', requireAuth, (req, res) => {
     }
 })
 
-app.post('/api/session/import', requireAuth, (req, res) => {
+app.post('/api/session/import', auth('config'), (req, res) => {
     const orgId = orgIdDelBody(req)
     if (!ORG_ID_SESION.test(orgId)) return res.status(400).json({ error: 'Invalid orgId' })
     try {
@@ -1135,7 +1155,7 @@ app.post('/api/session/import', requireAuth, (req, res) => {
     }
 })
 
-app.post('/api/session/load', requireAuth, async (req, res) => {
+app.post('/api/session/load', auth('sesion'), async (req, res) => {
     const orgId = orgIdDelBody(req)
     if (!ORG_ID_SESION.test(orgId)) return res.status(400).json({ error: 'Invalid orgId' })
     try {
@@ -1146,7 +1166,7 @@ app.post('/api/session/load', requireAuth, async (req, res) => {
     }
 })
 
-app.post('/logout', requireAuth, async (req, res) => {
+app.post('/logout', auth('sesion'), async (req, res) => {
     try {
         const { orgId } = req.body
         if (!orgId) return res.status(400).json({ error: 'Missing orgId' })
