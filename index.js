@@ -59,7 +59,7 @@ import { countContacts, getContactJids } from './lib/contacts.js'
 import { getProfilePictureCached } from './lib/profile-picture-cache.js'
 import { getGroupMeta, setGroupMeta } from './lib/group-cache.js'
 import { startMemoryMonitor } from './lib/memory-monitor.js'
-import { montarMcp } from './lib/mcp.js'
+import { montarMcp, setProveedorSesion as setProveedorSesionMcp } from './lib/mcp.js'
 import { servirPaginaVincular } from './lib/pagina-vincular.js'
 import { bloqueoPorFallosDeAuth, limitar } from './lib/rate-limit.js'
 
@@ -972,6 +972,8 @@ app.get('/vincular', servirPaginaVincular)
 
 // MCP de solo lectura sobre message_store (lib/mcp.js). Token propio (MCP_TOKEN) y solo las sesiones de
 // MCP_ORG_IDS; sin esas dos variables responde 404.
+// El MCP usa la sesión solo para leer: el número de un @lid (store local de Baileys) y los títulos de grupos.
+setProveedorSesionMcp(getSession)
 montarMcp(app)
 
 app.get('/health', (_req, res) => {

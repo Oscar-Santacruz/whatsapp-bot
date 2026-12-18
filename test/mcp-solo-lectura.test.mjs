@@ -50,36 +50,37 @@ saveMessage('flota', {
     message: { conversation: 'mensaje de otra sesión' },
 })
 
-function llamar(name, args) {
-    const r = atenderMensaje({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+async function llamar(name, args) {
+    const r = await atenderMensaje({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
     return { isError: r.result.isError, datos: r.result.isError ? r.result.content[0].text : JSON.parse(r.result.content[0].text) }
 }
 
-test('initialize negocia la versión y anuncia solo herramientas', () => {
-    const r = atenderMensaje({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {} } })
+test('initialize negocia la versión y anuncia solo herramientas', async () => {
+    const r = await atenderMensaje({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {} } })
     assert.equal(r.result.protocolVersion, '2025-06-18')
     assert.deepEqual(Object.keys(r.result.capabilities), ['tools'])
-    const raro = atenderMensaje({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '1999-01-01' } })
+    const raro = await atenderMensaje({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '1999-01-01' } })
     assert.ok(raro.result.protocolVersion)
 })
 
-test('las notificaciones no llevan respuesta', () => {
-    assert.equal(atenderMensaje({ jsonrpc: '2.0', method: 'notifications/initialized' }), null)
+test('las notificaciones no llevan respuesta', async () => {
+    assert.equal(await atenderMensaje({ jsonrpc: '2.0', method: 'notifications/initialized' }), null)
 })
 
-test('todas las herramientas son de solo lectura', () => {
-    const r = atenderMensaje({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+test('todas las herramientas son de solo lectura', async () => {
+    const r = await atenderMensaje({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
     const nombres = r.result.tools.map((t) => t.name).sort()
-    assert.deepEqual(nombres, ['buscar_mensajes', 'leer_chat', 'listar_chats'])
+    assert.deepEqual(nombres, ['buscar_mensajes', 'leer_chat', 'listar_chats', 'ver_adjunto', 'ver_contacto'])
     for (const t of r.result.tools) {
         assert.equal(t.annotations.readOnlyHint, true)
         assert.equal(t.annotations.destructiveHint, false)
         assert.equal(t.run, undefined)
+        assert.equal(t.contenido, undefined)
     }
 })
 
-test('listar_chats junta el @lid con el número y muestra el último mensaje', () => {
-    const { datos } = llamar('listar_chats', {})
+test('listar_chats junta el @lid con el número y muestra el último mensaje', async () => {
+    const { datos } = await llamar('listar_chats', {})
     assert.equal(datos.sesion, 'personal')
     assert.equal(datos.chats.length, 1)
     const [c] = datos.chats
@@ -91,27 +92,27 @@ test('listar_chats junta el @lid con el número y muestra el último mensaje', (
     assert.equal(c.ultimoMensaje.tipo, 'nota de voz')
 })
 
-test('leer_chat por número trae el chat en orden, incluidos los del @lid', () => {
-    const { datos } = llamar('leer_chat', { chat: '+595 981 111111' })
+test('leer_chat por número trae el chat en orden, incluidos los del @lid', async () => {
+    const { datos } = await llamar('leer_chat', { chat: '+595 981 111111' })
     assert.deepEqual(datos.mensajes.map((m) => m.id), ['A1', 'A2', 'A3'])
     assert.equal(datos.mensajes[0].de, 'Juana Cliente')
     assert.equal(datos.mensajes[1].de, 'yo')
 })
 
-test('buscar_mensajes ignora acentos y mayúsculas, y filtra por contacto', () => {
-    assert.equal(llamar('buscar_mensajes', { texto: 'BATERIA' }).datos.cantidad, 1)
-    assert.equal(llamar('buscar_mensajes', { contacto: 'juana' }).datos.cantidad, 3)
-    assert.equal(llamar('buscar_mensajes', { texto: 'otra sesión' }).datos.cantidad, 0)
+test('buscar_mensajes ignora acentos y mayúsculas, y filtra por contacto', async () => {
+    assert.equal((await llamar('buscar_mensajes', { texto: 'BATERIA' })).datos.cantidad, 1)
+    assert.equal((await llamar('buscar_mensajes', { contacto: 'juana' })).datos.cantidad, 3)
+    assert.equal((await llamar('buscar_mensajes', { texto: 'otra sesión' })).datos.cantidad, 0)
 })
 
-test('una sesión fuera de MCP_ORG_IDS no se puede leer', () => {
-    const r = llamar('listar_chats', { orgId: 'flota' })
+test('una sesión fuera de MCP_ORG_IDS no se puede leer', async () => {
+    const r = await llamar('listar_chats', { orgId: 'flota' })
     assert.equal(r.isError, true)
     assert.match(r.datos, /no está habilitada/)
 })
 
-test('una herramienta desconocida es un error, no una escritura', () => {
-    const r = atenderMensaje({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'enviar_mensaje', arguments: {} } })
+test('una herramienta desconocida es un error, no una escritura', async () => {
+    const r = await atenderMensaje({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'enviar_mensaje', arguments: {} } })
     assert.equal(r.error.code, -32602)
 })
 
@@ -159,7 +160,7 @@ test('HTTP: sin token 401, con token en header o en la ruta responde, GET 405', 
         assert.equal((await fetch(`${base}/mcp/otro`, { method: 'POST', headers: h, body: cuerpo })).status, 401)
         const conHeader = await fetch(`${base}/mcp`, { method: 'POST', headers: { ...h, Authorization: 'Bearer token-de-prueba' }, body: cuerpo })
         assert.equal(conHeader.status, 200)
-        assert.equal((await conHeader.json()).result.tools.length, 3)
+        assert.equal((await conHeader.json()).result.tools.length, 5)
         const enRuta = await fetch(`${base}/mcp/token-de-prueba`, { method: 'POST', headers: h, body: cuerpo })
         assert.equal(enRuta.status, 200)
         const notif = await fetch(`${base}/mcp/token-de-prueba`, { method: 'POST', headers: h, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) })
