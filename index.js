@@ -60,6 +60,7 @@ import { getProfilePictureCached } from './lib/profile-picture-cache.js'
 import { getGroupMeta, setGroupMeta } from './lib/group-cache.js'
 import { startMemoryMonitor } from './lib/memory-monitor.js'
 import { montarMcp, setProveedorSesion as setProveedorSesionMcp } from './lib/mcp.js'
+import { setColaEnvio } from './lib/mcp-envio.js'
 import { servirPaginaVincular } from './lib/pagina-vincular.js'
 import { bloqueoPorFallosDeAuth, limitar } from './lib/rate-limit.js'
 
@@ -974,6 +975,8 @@ app.get('/vincular', servirPaginaVincular)
 // MCP_ORG_IDS; sin esas dos variables responde 404.
 // El MCP usa la sesión solo para leer: el número de un @lid (store local de Baileys) y los títulos de grupos.
 setProveedorSesionMcp(getSession)
+// enviar_mensaje (solo sesiones habilitadas, ver lib/mcp-envio.js) sale por la cola, con la pausa anti-baneo.
+setColaEnvio({ encolar: enqueueText, estado: getJobStatus })
 montarMcp(app)
 
 app.get('/health', (_req, res) => {
