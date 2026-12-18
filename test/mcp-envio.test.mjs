@@ -116,7 +116,7 @@ test('con la sesión desconectada no encola', async () => {
 })
 
 test('a un grupo conocido: encola por la cola y confirma que salió; queda registrado', async () => {
-    const r = await llamar({ orgId: 'personal', chat: GRUPO, texto: '  Link de la reunión  ', confirmadoPorElUsuario: true })
+    const r = await llamar({ orgId: 'personal', chat: GRUPO, texto: 'Link de la reunión', confirmadoPorElUsuario: true })
     assert.equal(r.isError, false)
     const d = JSON.parse(r.texto)
     assert.equal(d.estado, 'enviado')
@@ -148,7 +148,7 @@ test('si WhatsApp lo rechaza, lo dice', async () => {
 test('tope por minuto', async () => {
     process.env.MCP_ENVIO_POR_MIN = '2'
     await llamar({ orgId: 'personal', chat: PN, texto: 'uno', confirmadoPorElUsuario: true })
-    await llamar({ orgId: 'personal', chat: PN, texto: 'dos', confirmadoPorElUsuario: true })
+    await llamar({ orgId: 'personal', chat: GRUPO, texto: 'dos', confirmadoPorElUsuario: true })
     const r = await llamar({ orgId: 'personal', chat: PN, texto: 'tres', confirmadoPorElUsuario: true })
     assert.match(r.texto, /Tope de 2 mensajes por minuto/)
     assert.equal(encolados.length, 2)
@@ -159,4 +159,36 @@ test('texto vacío o muy largo no sale', async () => {
     assert.match((await llamar({ orgId: 'personal', chat: PN, texto: '   ', confirmadoPorElUsuario: true })).texto, /vacío/)
     assert.match((await llamar({ orgId: 'personal', chat: PN, texto: 'x'.repeat(4001), confirmadoPorElUsuario: true })).texto, /muy largo/)
     assert.equal(encolados.length, 0)
+})
+
+test('nunca a estados, listas de difusión ni canales', async () => {
+    for (const chat of ['status@broadcast', '123@broadcast', '120363000000000001@newsletter']) {
+        const r = await llamar({ orgId: 'personal', chat, texto: 'hola', confirmadoPorElUsuario: true })
+        assert.equal(r.isError, true, chat)
+        assert.match(r.texto, /persona o a un grupo/)
+    }
+    assert.equal(encolados.length, 0)
+})
+
+test('un número desconocido tiene que venir con código de país', async () => {
+    const corto = await llamar({ orgId: 'personal', chat: '0981123456', texto: 'hola', confirmadoPorElUsuario: true })
+    assert.match(corto.texto, /código de país/)
+    assert.equal(encolados.length, 0)
+    const completo = await llamar({ orgId: 'personal', chat: '+595 981 123456', texto: 'hola', confirmadoPorElUsuario: true })
+    assert.equal(JSON.parse(completo.texto).chat, '595981123456@s.whatsapp.net')
+    assert.equal(encolados.length, 1)
+})
+
+test('el mismo texto al mismo destino no sale dos veces (reintento del cliente)', async () => {
+    const a = JSON.parse((await llamar({ orgId: 'personal', chat: GRUPO, texto: 'link: x', confirmadoPorElUsuario: true })).texto)
+    const b = JSON.parse((await llamar({ orgId: 'personal', chat: GRUPO, texto: 'link: x', confirmadoPorElUsuario: true })).texto)
+    assert.equal(encolados.length, 1)
+    assert.equal(b.repetido, true)
+    assert.equal(b.jobId, a.jobId)
+    assert.equal(b.estado, 'enviado')
+})
+
+test('el texto sale tal cual, sin recortar', async () => {
+    await llamar({ orgId: 'personal', chat: PN, texto: '  hola\n', confirmadoPorElUsuario: true })
+    assert.equal(encolados[0].message, '  hola\n')
 })
