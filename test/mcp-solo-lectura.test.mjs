@@ -14,6 +14,8 @@ process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'bot-mcp-'))
 process.env.MCP_TOKEN = 'token-de-prueba'
 process.env.MCP_ORG_IDS = 'personal'
 process.env.PRIVATE_ORG_IDS = 'personal'
+// Este archivo prueba el MCP sin envío: la sesión, aunque sea privada, no puede mandar.
+process.env.MCP_ENVIO_ORG_IDS = ''
 
 const express = (await import('express')).default
 const { saveMessage, saveHistoryMessages } = await import('../lib/store.js')
