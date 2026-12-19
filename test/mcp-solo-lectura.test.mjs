@@ -72,7 +72,7 @@ test('las notificaciones no llevan respuesta', async () => {
 test('todas las herramientas son de solo lectura', async () => {
     const r = await atenderMensaje({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
     const nombres = r.result.tools.map((t) => t.name).sort()
-    assert.deepEqual(nombres, ['buscar_mensajes', 'leer_chat', 'listar_chats', 'ver_adjunto', 'ver_contacto'])
+    assert.deepEqual(nombres, ['buscar_mensajes', 'descargar_adjunto', 'leer_chat', 'listar_chats', 'ver_adjunto', 'ver_contacto'])
     for (const t of r.result.tools) {
         assert.equal(t.annotations.readOnlyHint, true)
         assert.equal(t.annotations.destructiveHint, false)
@@ -162,12 +162,31 @@ test('HTTP: sin token 401, con token en header o en la ruta responde, GET 405', 
         assert.equal((await fetch(`${base}/mcp/otro`, { method: 'POST', headers: h, body: cuerpo })).status, 401)
         const conHeader = await fetch(`${base}/mcp`, { method: 'POST', headers: { ...h, Authorization: 'Bearer token-de-prueba' }, body: cuerpo })
         assert.equal(conHeader.status, 200)
-        assert.equal((await conHeader.json()).result.tools.length, 5)
+        assert.equal((await conHeader.json()).result.tools.length, 6)
         const enRuta = await fetch(`${base}/mcp/token-de-prueba`, { method: 'POST', headers: h, body: cuerpo })
         assert.equal(enRuta.status, 200)
         const notif = await fetch(`${base}/mcp/token-de-prueba`, { method: 'POST', headers: h, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) })
         assert.equal(notif.status, 202)
         assert.equal((await fetch(`${base}/mcp/token-de-prueba`)).status, 405)
+    } finally {
+        srv.close()
+    }
+})
+
+test('HTTP: en un lote va un solo adjunto; los demás pedidos del lote se atienden', async () => {
+    const { srv, base } = await servidor()
+    try {
+        const lote = [
+            { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ver_adjunto', arguments: { id: 'NO-EXISTE' } } },
+            { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'descargar_adjunto', arguments: { id: 'NO-EXISTE' } } },
+            { jsonrpc: '2.0', id: 3, method: 'tools/list' },
+        ]
+        const r = await fetch(`${base}/mcp/token-de-prueba`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(lote) })
+        const [a, b, c] = await r.json()
+        assert.equal(a.id, 1)
+        assert.equal(b.result.isError, true)
+        assert.match(b.result.content[0].text, /un solo adjunto/)
+        assert.ok(c.result.tools.length > 0)
     } finally {
         srv.close()
     }
