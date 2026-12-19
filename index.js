@@ -21,6 +21,7 @@ import {
 import { exportSessionData, importSessionData, EXPORT_PAGE_MAX } from './lib/session-transfer.js'
 import {
     enqueueText,
+    enqueueArchivoMcp,
     enqueueDocument,
     enqueueCompound,
     enqueueImage,
@@ -975,8 +976,10 @@ app.get('/vincular', servirPaginaVincular)
 // MCP_ORG_IDS; sin esas dos variables responde 404.
 // El MCP usa la sesión solo para leer: el número de un @lid (store local de Baileys) y los títulos de grupos.
 setProveedorSesionMcp(getSession)
-// enviar_mensaje (solo sesiones habilitadas, ver lib/mcp-envio.js) sale por la cola, con la pausa anti-baneo.
-setColaEnvio({ encolar: enqueueText, estado: getJobStatus })
+// enviar_mensaje y enviar_archivo (solo sesiones habilitadas, ver lib/mcp-envio.js) salen por la cola, con la
+// pausa anti-baneo.
+// enviar_archivo usa la misma cola: cada tipo va por su enqueue, como /send-image, /send-video, etc.
+setColaEnvio({ encolar: enqueueText, estado: getJobStatus, encolarArchivo: enqueueArchivoMcp })
 montarMcp(app)
 
 app.get('/health', (_req, res) => {

@@ -85,11 +85,17 @@ test('tools/list: aparece marcada como escritura; con MCP_ENVIO=off ni aparece n
     assert.equal(h.annotations.readOnlyHint, false)
     assert.match(h.description, /MENSAJE REAL/)
     assert.equal(h.habilitada, undefined)
-    for (const t of lista.result.tools.filter((t) => t.name !== 'enviar_mensaje')) assert.equal(t.annotations.readOnlyHint, true)
+    const archivo = lista.result.tools.find((t) => t.name === 'enviar_archivo')
+    assert.ok(archivo)
+    assert.equal(archivo.annotations.readOnlyHint, false)
+    assert.match(archivo.description, /ARCHIVO REAL/)
+    const escriben = new Set(['enviar_mensaje', 'enviar_archivo'])
+    for (const t of lista.result.tools.filter((t) => !escriben.has(t.name))) assert.equal(t.annotations.readOnlyHint, true)
 
     process.env.MCP_ENVIO = 'off'
     const sin = await atenderMensaje({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
     assert.equal(sin.result.tools.some((t) => t.name === 'enviar_mensaje'), false)
+    assert.equal(sin.result.tools.some((t) => t.name === 'enviar_archivo'), false)
     const r = await llamar({ orgId: 'personal', chat: PN, texto: 'hola', confirmadoPorElUsuario: true })
     assert.equal(r.rpcError.code, -32602)
     assert.equal(encolados.length, 0)
