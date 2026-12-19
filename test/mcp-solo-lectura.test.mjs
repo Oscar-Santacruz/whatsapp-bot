@@ -72,7 +72,7 @@ test('las notificaciones no llevan respuesta', async () => {
 test('todas las herramientas son de solo lectura', async () => {
     const r = await atenderMensaje({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
     const nombres = r.result.tools.map((t) => t.name).sort()
-    assert.deepEqual(nombres, ['buscar_mensajes', 'leer_chat', 'listar_chats', 'ver_adjunto', 'ver_contacto'])
+    assert.deepEqual(nombres, ['buscar_mensajes', 'descargar_adjunto', 'leer_chat', 'listar_chats', 'ver_adjunto', 'ver_contacto'])
     for (const t of r.result.tools) {
         assert.equal(t.annotations.readOnlyHint, true)
         assert.equal(t.annotations.destructiveHint, false)
@@ -162,7 +162,7 @@ test('HTTP: sin token 401, con token en header o en la ruta responde, GET 405', 
         assert.equal((await fetch(`${base}/mcp/otro`, { method: 'POST', headers: h, body: cuerpo })).status, 401)
         const conHeader = await fetch(`${base}/mcp`, { method: 'POST', headers: { ...h, Authorization: 'Bearer token-de-prueba' }, body: cuerpo })
         assert.equal(conHeader.status, 200)
-        assert.equal((await conHeader.json()).result.tools.length, 5)
+        assert.equal((await conHeader.json()).result.tools.length, 6)
         const enRuta = await fetch(`${base}/mcp/token-de-prueba`, { method: 'POST', headers: h, body: cuerpo })
         assert.equal(enRuta.status, 200)
         const notif = await fetch(`${base}/mcp/token-de-prueba`, { method: 'POST', headers: h, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) })

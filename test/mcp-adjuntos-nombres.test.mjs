@@ -192,15 +192,17 @@ test('ver_adjunto: un video no se baja, va la miniatura', async () => {
     }
 })
 
-test('ver_adjunto: documentos de texto se leen; un PDF da solo los datos', async () => {
+test('ver_adjunto: documentos de texto se leen; un PDF que no se puede leer da los datos y el motivo', async () => {
     __setDepsAdjuntosParaTests({ descargar: async () => Buffer.from('movil,monto\nN2,47000\n') })
     try {
         const csv = await llamar('ver_adjunto', { id: 'M5' })
         assert.match(csv.content[1].text, /N2,47000/)
+        // Lo que bajó no es un PDF: dice que no lo pudo leer y que se puede bajar entero.
         const pdf = await llamar('ver_adjunto', { id: 'M6' })
         const info = JSON.parse(pdf.content[0].text)
         assert.equal(info.nombreArchivo, 'contrato.pdf')
         assert.equal(info.paginas, 3)
+        assert.match(info.nota, /No pude leer el contenido: no reconozco el formato.*descargar_adjunto/)
         assert.equal(pdf.content.length, 1)
     } finally {
         __setDepsAdjuntosParaTests()
