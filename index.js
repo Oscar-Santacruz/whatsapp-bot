@@ -62,6 +62,7 @@ import { getGroupMeta, setGroupMeta } from './lib/group-cache.js'
 import { startMemoryMonitor } from './lib/memory-monitor.js'
 import { montarMcp, setProveedorSesion as setProveedorSesionMcp } from './lib/mcp.js'
 import { setColaEnvio } from './lib/mcp-envio.js'
+import { maxBytesArchivo } from './lib/mcp-archivo.js'
 import { servirPaginaVincular } from './lib/pagina-vincular.js'
 import { bloqueoPorFallosDeAuth, limitar } from './lib/rate-limit.js'
 
@@ -100,7 +101,12 @@ app.set('trust proxy', process.env.RATE_LIMIT_TRUST_PROXY || 'loopback, linkloca
 app.use(cors())
 // Antes del body parser: a una IP bloqueada no se le lee ni el cuerpo (hasta 50 MB).
 app.use(bloqueoPorFallosDeAuth)
-app.use(express.json({ limit: '50mb' }))
+// /mcp tiene su propio tope: lo que ocupa en base64 el archivo más grande de enviar_archivo
+// (MCP_ARCHIVO_MAX_MB, 16 → ~21 MB) más 3 MB para el resto del JSON. Con los 50 MB del resto de la API, unos
+// pocos pedidos a la vez se acercaban al heap del contenedor.
+const jsonGeneral = express.json({ limit: '50mb' })
+const jsonMcp = express.json({ limit: Math.ceil((maxBytesArchivo() * 4) / 3) + 3 * 1024 * 1024 })
+app.use((req, res, next) => (req.path === '/mcp' || req.path.startsWith('/mcp/') ? jsonMcp : jsonGeneral)(req, res, next))
 
 const PORT = process.env.PORT || 3001
 const API_TOKEN = process.env.API_TOKEN || 'test-secret-local'

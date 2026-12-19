@@ -145,6 +145,7 @@ const servidor = http.createServer((req, res) => {
         return
     }
     if (u.pathname === '/lento') return setTimeout(() => res.end(JPG), 2000)
+    if (u.pathname === '/comprimido') return res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Encoding': 'gzip' }).end(MP4)
     if (u.pathname === '/pagina') return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end('<!DOCTYPE html><html>hola</html>')
     if (u.pathname === '/pagina-disfrazada') return res.writeHead(200, { 'Content-Type': 'video/mp4' }).end('  <html><body>login</body></html>')
     res.writeHead(404).end()
@@ -183,6 +184,7 @@ test('desde un link: nombre del Content-Disposition y tipo por el contenido', as
     assert.equal(a.nombre, 'prueba reservas.mp4')
     assert.equal(a.origen, 'url')
     await assert.rejects(obtenerArchivo({ url: link('/pagina') }, local()), /página web, no un archivo/)
+    await assert.rejects(obtenerArchivo({ url: link('/comprimido') }, local()), /comprimido/)
     await assert.rejects(obtenerArchivo({ url: link('/pagina-disfrazada'), tipo: 'video' }, local()), /página web, no un archivo/)
 })
 
@@ -226,6 +228,23 @@ test('tipo y mimetype: el contenido manda; lo que WhatsApp no muestra como foto,
     await assert.rejects(obtenerArchivo({}), /de una sola forma/)
     await assert.rejects(obtenerArchivo({ contenidoBase64: JPG.toString('base64'), tipo: 'sticker' }), /"tipo" tiene que ser/)
     assert.equal(nombreSeguro('a\u0000b\nc.pdf', 'application/pdf'), 'abc.pdf')
+    assert.equal(nombreSeguro('factura\u202Efdp.exe', 'application/octet-stream'), 'facturafdp.exe')
+
+    // Word, Excel y PowerPoint son zip por dentro: sale lo declarado, no un "zip".
+    const zip = Buffer.concat([Buffer.from('PK\x03\x04', 'latin1'), Buffer.alloc(100, 6)])
+    const docx = await obtenerArchivo({ contenidoBase64: zip.toString('base64'), nombre: 'contrato.docx' })
+    assert.equal(docx.mimetype, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+    assert.equal(docx.tipo, 'documento')
+    const zipDeVerdad = await obtenerArchivo({ contenidoBase64: zip.toString('base64'), nombre: 'fotos.zip' })
+    assert.equal(zipDeVerdad.mimetype, 'application/zip')
+    // Una foto de iPhone (HEIC) no sale como video: va como documento.
+    const heic = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypheic', 'latin1'), Buffer.alloc(100, 2)])
+    const fotoIphone = await obtenerArchivo({ contenidoBase64: heic.toString('base64'), nombre: 'IMG_1.HEIC' })
+    assert.equal(fotoIphone.mimetype, 'image/heic')
+    assert.equal(fotoIphone.tipo, 'documento')
+    // Un texto UTF-16 (BOM FF FE) no es un mp3.
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('notas', 'utf16le')])
+    assert.equal(mimetypePorContenido(utf16), null)
 })
 
 // ── La herramienta ───────────────────────────────────────────────────────────
@@ -256,6 +275,7 @@ test('enviar_archivo encola la foto con su texto, por la misma cola', async () =
 })
 
 test('video, audio y documento salen con su tipo; el audio no lleva texto', async () => {
+    process.env.MCP_ENVIO_POR_MIN = '10'
     for (const [buf, tipo, nombre] of [[MP4, 'video', 'v.mp4'], [MP3, 'audio', 'nota.mp3'], [PDF, 'documento', 'Presupuesto.pdf']]) {
         const r = await llamar('enviar_archivo', {
             orgId: 'personal', chat: PN, contenidoBase64: buf.toString('base64'), nombre, confirmadoPorElUsuario: true,
@@ -284,6 +304,14 @@ test('sin el ok explícito, en una sesión no habilitada o con un archivo invál
     assert.match(interno.texto, /dirección interna; no lo bajo. No mandé nada/)
     assert.equal(encolados.length, 0)
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mcp_envios').get().n, 0)
+})
+
+test('con el tope agotado no baja el link ni decodifica nada', async () => {
+    process.env.MCP_ENVIO_POR_MIN = '0'
+    const r = await llamar('enviar_archivo', { orgId: 'personal', chat: GRUPO, url: 'https://8.8.8.8/video.mp4', confirmadoPorElUsuario: true })
+    assert.equal(r.isError, true)
+    assert.match(r.texto, /Tope de 0 mensajes por minuto desde el MCP. Probá de nuevo en 60 s. No mandé nada/)
+    assert.equal(encolados.length, 0)
 })
 
 test('el mismo archivo al mismo chat no sale dos veces; el tope es compartido con los textos', async () => {
