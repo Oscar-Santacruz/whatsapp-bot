@@ -10,6 +10,7 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateRawSync, crc32 } from 'node:zlib'
+import http from 'node:http'
 
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'bot-mcp-docs-'))
 process.env.MCP_TOKEN = 'token-de-prueba'
@@ -18,7 +19,7 @@ process.env.PRIVATE_ORG_IDS = 'personal'
 
 const { saveMessage } = await import('../lib/store.js')
 const { atenderMensaje } = await import('../lib/mcp.js')
-const { __setDepsAdjuntosParaTests, PARTE_CHARS, nombreSeguro } = await import('../lib/mcp-adjuntos.js')
+const { __setDepsAdjuntosParaTests, PARTE_CHARS, nombreSeguro, descargarConTope, hostDeDescarga, contenidoAdjunto } = await import('../lib/mcp-adjuntos.js')
 const { extraerTextoAislado, LecturaFallida } = await import('../lib/documentos-proceso.js')
 const { esFormatoFecha } = await import('../lib/documentos.js')
 
@@ -155,10 +156,18 @@ test('lo que no se lee falla con un motivo para mostrar', async () => {
 })
 
 test('un zip bomba corta por el tope de lo descomprimido, sin llenar la memoria', async () => {
-    const hoja = Buffer.alloc(30 * 1024 * 1024, 0x20)
+    // En una hoja: se recorre mientras se descomprime, sin armarla en memoria.
+    const filas = '<row><c t="inlineStr"><is><t>dato</t></is></c></row>'.repeat(10)
+    const hoja = Buffer.concat([Buffer.from(`<worksheet><sheetData>${filas}`), Buffer.alloc(30 * 1024 * 1024, 0x20)])
     const bomba = zip({ 'xl/workbook.xml': '<workbook><sheets><sheet name="A" r:id="rId1"/></sheets></workbook>', 'xl/worksheets/sheet1.xml': hoja })
     assert.ok(bomba.length < 200 * 1024, `el zip pesa ${bomba.length} bytes`)
-    await assert.rejects(extraerTextoAislado(bomba), /descomprimido es demasiado grande/)
+    const t = Date.now()
+    const r = await extraerTextoAislado(bomba)
+    assert.equal(r.hojas[0].filas, 10)
+    assert.ok(Date.now() - t < 5000, `tardó ${Date.now() - t} ms`)
+    // En la estructura del libro no hay nada que leer a medias: falla.
+    const libro = zip({ 'xl/workbook.xml': Buffer.alloc(30 * 1024 * 1024, 0x20) })
+    await assert.rejects(extraerTextoAislado(libro), /descomprimido es demasiado grande/)
 })
 
 test('un documento que tarda demasiado se corta', async () => {
@@ -365,4 +374,101 @@ test('descargar_adjunto: nombres con caracteres de Windows o de dirección de te
     assert.equal(nombreSeguro('factura:x*?.pdf', 'A', 'application/pdf'), 'factura_x__.pdf')
     assert.equal(nombreSeguro('foto\u202Egpj.exe', 'A', 'image/jpeg'), 'fotogpj.exe')
     assert.equal(nombreSeguro('  informe.docx. ', 'A', 'x'), 'informe.docx')
+})
+
+test('la descarga solo va a servidores de WhatsApp', async () => {
+    assert.equal(hostDeDescarga({ url: 'https://mmg.whatsapp.net/v/t62/x?a=1', directPath: '/v/t62/x' }), 'mmg.whatsapp.net')
+    assert.equal(hostDeDescarga({ directPath: '/v/t62/x' }), 'mmg.whatsapp.net')
+    assert.equal(hostDeDescarga({ url: 'http://127.0.0.1:9/x' }), null, 'sin directPath y por http')
+    assert.equal(hostDeDescarga({ url: 'https://malo.example/x', directPath: '/x' }), 'malo.example')
+    const message = { documentMessage: { url: 'https://malo.example/x', directPath: '/x', mediaKey: 'AQID', mimetype: 'application/pdf' } }
+    await assert.rejects(descargarConTope(message, 1024), /no viene de un servidor de WhatsApp/)
+    const r = await contenidoAdjunto({ orgId: 'personal', messageId: 'H1', message: { documentMessage: { ...message.documentMessage, fileName: 'a.pdf' } } })
+    assert.match(JSON.parse(r[0].text).nota, /servidor que no es de WhatsApp/)
+})
+
+/** Cifra como WhatsApp (AES-256-CBC con las claves derivadas de mediaKey, más 10 bytes de firma). */
+async function cifrarComoWhatsapp(plano) {
+    const { getMediaKeys } = await import('@whiskeysockets/baileys')
+    const { createCipheriv, randomBytes } = await import('node:crypto')
+    const mediaKey = randomBytes(32)
+    const { iv, cipherKey } = await getMediaKeys(mediaKey, 'document')
+    const c = createCipheriv('aes-256-cbc', cipherKey, iv)
+    return { mediaKey, cifrado: Buffer.concat([c.update(plano), c.final(), randomBytes(10)]) }
+}
+
+async function servidorDe(manejar) {
+    const srv = http.createServer(manejar)
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+    return { srv, url: `http://127.0.0.1:${srv.address().port}/archivo`, cerrar: () => (srv.closeAllConnections(), srv.close()) }
+}
+
+test('la descarga baja y descifra el archivo; se corta por tamaño y por tiempo sin excepciones sueltas', async () => {
+    const sueltas = []
+    const anotar = (e) => sueltas.push(e)
+    process.on('uncaughtException', anotar)
+    const original = fixture('planilla.xlsx')
+    const { mediaKey, cifrado } = await cifrarComoWhatsapp(original)
+    const ok = await servidorDe((_req, res) => res.end(cifrado))
+    const goteo = await servidorDe((_req, res) => {
+        res.writeHead(200)
+        const i = setInterval(() => res.write(cifrado.subarray(0, 16)), 100)
+        res.on('close', () => clearInterval(i))
+    })
+    try {
+        const msg = (url) => ({ documentMessage: { url, mediaKey: { type: 'Buffer', data: [...mediaKey] }, mimetype: 'application/pdf' } })
+        const bajado = await descargarConTope(msg(ok.url), 1024 * 1024, { soloWhatsapp: false })
+        assert.ok(bajado.equals(original), 'descifra igual que WhatsApp')
+        await assert.rejects(descargarConTope(msg(ok.url), 1000, { soloWhatsapp: false }), /más de 0 MB/)
+        const t = Date.now()
+        await assert.rejects(descargarConTope(msg(goteo.url), 1024 * 1024, { tiempoMs: 700, soloWhatsapp: false }), /tardó demasiado/)
+        assert.ok(Date.now() - t < 3000)
+    } finally {
+        ok.cerrar()
+        goteo.cerrar()
+    }
+    await new Promise((r) => setTimeout(r, 300))
+    process.off('uncaughtException', anotar)
+    assert.deepEqual(sueltas, [])
+})
+
+test('lo leído se guarda por chat: el mismo id en otro chat no devuelve el otro archivo', async () => {
+    const OTRO = '595981000009@s.whatsapp.net'
+    for (const [jid, nombre] of [[CHAT, 'a.txt'], [OTRO, 'b.txt']]) {
+        saveMessage('personal', {
+            key: { remoteJid: jid, id: 'DUP', fromMe: false },
+            messageTimestamp: ahora - 10,
+            message: { documentMessage: { mimetype: 'text/plain', fileName: nombre, fileLength: '20' } },
+        })
+    }
+    __setDepsAdjuntosParaTests({ descargar: async (m) => Buffer.from(`contenido de ${m.documentMessage.fileName}`) })
+    try {
+        assert.equal((await llamar('ver_adjunto', { id: 'DUP', chat: '595981000009' })).content[1].text, 'contenido de b.txt')
+        assert.equal((await llamar('ver_adjunto', { id: 'DUP', chat: '595981000001' })).content[1].text, 'contenido de a.txt')
+    } finally {
+        __setDepsAdjuntosParaTests()
+    }
+})
+
+test('un documento que no se puede leer o escaneado manda la miniatura; un xls no se baja', async () => {
+    const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    saveMessage('personal', {
+        key: { remoteJid: CHAT, id: 'ESC', fromMe: false },
+        messageTimestamp: ahora - 5,
+        message: { documentMessage: { mimetype: 'application/pdf', fileName: 'escaneado.pdf', fileLength: '1326', jpegThumbnail: PNG } },
+    })
+    __setDepsAdjuntosParaTests({ descargar: async () => fixture('escaneado.pdf') })
+    try {
+        const r = await llamar('ver_adjunto', { id: 'ESC' })
+        assert.match(cabecera(r).nota, /No tiene texto/)
+        assert.equal(r.content.at(-1).type, 'image')
+    } finally {
+        __setDepsAdjuntosParaTests()
+    }
+    __setDepsAdjuntosParaTests({ descargar: async () => assert.fail('no tiene que bajar el xls') })
+    try {
+        assert.match(cabecera(await llamar('ver_adjunto', { id: 'X2' })).nota, /formato viejo/)
+    } finally {
+        __setDepsAdjuntosParaTests()
+    }
 })

@@ -173,6 +173,25 @@ test('HTTP: sin token 401, con token en header o en la ruta responde, GET 405', 
     }
 })
 
+test('HTTP: en un lote va un solo adjunto; los demás pedidos del lote se atienden', async () => {
+    const { srv, base } = await servidor()
+    try {
+        const lote = [
+            { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ver_adjunto', arguments: { id: 'NO-EXISTE' } } },
+            { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'descargar_adjunto', arguments: { id: 'NO-EXISTE' } } },
+            { jsonrpc: '2.0', id: 3, method: 'tools/list' },
+        ]
+        const r = await fetch(`${base}/mcp/token-de-prueba`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(lote) })
+        const [a, b, c] = await r.json()
+        assert.equal(a.id, 1)
+        assert.equal(b.result.isError, true)
+        assert.match(b.result.content[0].text, /un solo adjunto/)
+        assert.ok(c.result.tools.length > 0)
+    } finally {
+        srv.close()
+    }
+})
+
 test('HTTP: sin MCP_TOKEN el endpoint no existe', async () => {
     const previo = process.env.MCP_TOKEN
     delete process.env.MCP_TOKEN
