@@ -19,7 +19,7 @@ process.env.PRIVATE_ORG_IDS = 'personal'
 
 const { saveMessage } = await import('../lib/store.js')
 const { atenderMensaje } = await import('../lib/mcp.js')
-const { __setDepsAdjuntosParaTests, PARTE_CHARS, nombreSeguro, descargarConTope, hostDeDescarga, contenidoAdjunto } = await import('../lib/mcp-adjuntos.js')
+const { __setDepsAdjuntosParaTests, PARTE_CHARS, nombreSeguro, descargarConTope, urlDeDescarga, urlDeWhatsapp, contenidoAdjunto } = await import('../lib/mcp-adjuntos.js')
 const { extraerTextoAislado, LecturaFallida } = await import('../lib/documentos-proceso.js')
 const { esFormatoFecha } = await import('../lib/documentos.js')
 
@@ -377,10 +377,16 @@ test('descargar_adjunto: nombres con caracteres de Windows o de dirección de te
 })
 
 test('la descarga solo va a servidores de WhatsApp', async () => {
-    assert.equal(hostDeDescarga({ url: 'https://mmg.whatsapp.net/v/t62/x?a=1', directPath: '/v/t62/x' }), 'mmg.whatsapp.net')
-    assert.equal(hostDeDescarga({ directPath: '/v/t62/x' }), 'mmg.whatsapp.net')
-    assert.equal(hostDeDescarga({ url: 'http://127.0.0.1:9/x' }), null, 'sin directPath y por http')
-    assert.equal(hostDeDescarga({ url: 'https://malo.example/x', directPath: '/x' }), 'malo.example')
+    assert.equal(urlDeDescarga({ url: 'https://mmg.whatsapp.net/v/t62/x?a=1', directPath: '/v/t62/x' }), 'https://mmg.whatsapp.net/v/t62/x')
+    assert.equal(urlDeDescarga({ directPath: '/v/t62/x' }), 'https://mmg.whatsapp.net/v/t62/x')
+    assert.equal(urlDeDescarga({ thumbnailDirectPath: '/x' }), null)
+    assert.equal(urlDeWhatsapp('https://mmg.whatsapp.net/v/t62/x'), true)
+    assert.equal(urlDeWhatsapp('http://mmg.whatsapp.net/v/t62/x'), false, 'sin https')
+    assert.equal(urlDeWhatsapp('https://mmg.whatsapp.net:8443/x'), false, 'con puerto')
+    assert.equal(urlDeWhatsapp('https://malo.example/x'), false)
+    // Un directPath que cambia el host: se mira la URL armada, no el host suelto.
+    assert.equal(urlDeWhatsapp(urlDeDescarga({ directPath: '.malo.example/v/abc' })), false)
+    await assert.rejects(descargarConTope({ documentMessage: { directPath: '.malo.example/v/abc', mediaKey: 'AQID' } }, 1024), /no viene de un servidor de WhatsApp/)
     const message = { documentMessage: { url: 'https://malo.example/x', directPath: '/x', mediaKey: 'AQID', mimetype: 'application/pdf' } }
     await assert.rejects(descargarConTope(message, 1024), /no viene de un servidor de WhatsApp/)
     const r = await contenidoAdjunto({ orgId: 'personal', messageId: 'H1', message: { documentMessage: { ...message.documentMessage, fileName: 'a.pdf' } } })
@@ -471,4 +477,20 @@ test('un documento que no se puede leer o escaneado manda la miniatura; un xls n
     } finally {
         __setDepsAdjuntosParaTests()
     }
+})
+
+test('XML con un comentario enorme sin cerrar o con valores raros falla rápido, sin excepciones', async () => {
+    const doc = zip({ 'word/document.xml': Buffer.concat([Buffer.from('<w:document><w:p><w:r><w:t>hola</w:t></w:r></w:p><!--'), Buffer.alloc(20 * 1024 * 1024, 0x61)]) })
+    const t = Date.now()
+    await assert.rejects(extraerTextoAislado(doc), /algo sin cerrar/)
+    assert.ok(Date.now() - t < 5000, `tardó ${Date.now() - t} ms`)
+    const ods = zip({
+        mimetype: 'application/vnd.oasis.opendocument.spreadsheet',
+        'content.xml':
+            '<office:document-content><office:body><office:spreadsheet><table:table table:name="H">' +
+            '<table:table-row><table:table-cell office:value-type="string"><text:p>a<text:s text:c="-1"/>b</text:p></table:table-row></table:table-cell>' +
+            '<table:table-row><table:table-cell office:value-type="string"><text:p>ok</text:p></table:table-cell></table:table-row>' +
+            '</table:table></office:spreadsheet></office:body></office:document-content>',
+    })
+    assert.match((await extraerTextoAislado(ods)).texto, /ok/)
 })
