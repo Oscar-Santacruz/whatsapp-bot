@@ -1,4 +1,4 @@
-// MCP de solo lectura: texto de documentos (lib/documentos.js, en el worker de lib/documentos-worker.js),
+// MCP de solo lectura: texto de documentos (lib/documentos.js, en el proceso aparte de lib/documentos-proceso.js),
 // partes de un texto largo y el archivo original con descargar_adjunto (lib/mcp-adjuntos.js).
 //
 // Los archivos de test/fixtures/documentos los armaron programas de verdad (LibreOffice, openpyxl,
@@ -19,7 +19,7 @@ process.env.PRIVATE_ORG_IDS = 'personal'
 const { saveMessage } = await import('../lib/store.js')
 const { atenderMensaje } = await import('../lib/mcp.js')
 const { __setDepsAdjuntosParaTests, PARTE_CHARS, nombreSeguro } = await import('../lib/mcp-adjuntos.js')
-const { extraerTextoAislado, LecturaFallida } = await import('../lib/documentos-worker.js')
+const { extraerTextoAislado, LecturaFallida } = await import('../lib/documentos-proceso.js')
 const { esFormatoFecha } = await import('../lib/documentos.js')
 
 const fixture = (nombre) => readFileSync(new URL(`./fixtures/documentos/${nombre}`, import.meta.url))
@@ -278,4 +278,91 @@ test('descargar_adjunto: nombre sin carpetas, tope de tamaño y archivo vencido 
     }
     const sinAdjunto = await llamar('descargar_adjunto', { id: 'NO-EXISTE' })
     assert.equal(sinAdjunto.isError, true)
+})
+
+test('el lector corre en un proceso aparte: si pasa el tope de memoria se lo mata y el bot sigue', async () => {
+    // Con un tope menor a lo que ocupa un proceso de Node recién arrancado, el vigía lo mata enseguida.
+    await assert.rejects(extraerTextoAislado(fixture('documento.pdf'), { memoriaMb: 20 }), /demasiado grande para leerlo/)
+    assert.equal((await extraerTextoAislado(fixture('documento.pdf'))).paginas, 2)
+})
+
+test('con la fila llena, otro documento espera o recibe "probá en un rato"', async () => {
+    const pedidos = Array.from({ length: 6 }, () => extraerTextoAislado(fixture('informe.docx')))
+    const r = await Promise.allSettled(pedidos)
+    assert.ok(r.some((x) => x.status === 'fulfilled'))
+    assert.ok(r.some((x) => x.status === 'rejected' && /probá de nuevo en un rato/.test(x.reason.message)))
+})
+
+test('OpenDocument con filas repetidas miles de veces corta por el tope de celdas', async () => {
+    const celda = '<table:table-cell office:value-type="string"><text:p>A</text:p></table:table-cell>'
+    const fila = `<table:table-row table:number-rows-repeated="1000">${celda}</table:table-row>`
+    const contenido = `<office:document-content><office:body><office:spreadsheet><table:table table:name="H">${fila.repeat(2000)}</table:table></office:spreadsheet></office:body></office:document-content>`
+    const ods = zip({ mimetype: 'application/vnd.oasis.opendocument.spreadsheet', 'content.xml': contenido })
+    const r = await extraerTextoAislado(ods)
+    assert.equal(r.cortado, true)
+    assert.ok(r.hojas[0].filas <= 300_001, `filas: ${r.hojas[0].filas}`)
+})
+
+test('Excel: celdas sin referencia, texto fonético, fechas de 1900, orden de hojas por r:id y muchas hojas', async () => {
+    const libro = (hojas) =>
+        `<workbook xmlns:r="x"><sheets>${hojas.map((h, i) => `<sheet name="${h}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`
+    const rels = (n) =>
+        `<Relationships>${Array.from({ length: n }, (_, i) => `<Relationship Id="rId${i + 1}" Type="x/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rIdS" Type="x/styles" Target="styles.xml"/></Relationships>`
+    const estilos = '<styleSheet><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>'
+    const hoja1 =
+        '<worksheet><sheetData>' +
+        '<row r="1"><c/><c><v>5</v></c><c><v>6</v></c></row>' +
+        '<row r="2"><c t="inlineStr"><is><t>x</t><rPh><t>FON</t></rPh></is></c><c s="1"><v>1</v></c><c s="1"><v>59</v></c><c s="1"><v>61</v></c></row>' +
+        '</sheetData></worksheet>'
+    const r = await extraerTextoAislado(
+        zip({ 'xl/workbook.xml': libro(['H']), 'xl/_rels/workbook.xml.rels': rels(1), 'xl/styles.xml': estilos, 'xl/worksheets/sheet1.xml': hoja1 }),
+    )
+    assert.match(r.texto, /\n,5,6\nx,1900-01-01,1900-02-28,1900-03-01$/)
+
+    const muchas = Array.from({ length: 120 }, (_, i) => `Hoja ${i} ${'n'.repeat(300)}`)
+    const archivos = { 'xl/workbook.xml': libro(muchas), 'xl/_rels/workbook.xml.rels': rels(120) }
+    for (let i = 0; i < 120; i++) archivos[`xl/worksheets/sheet${i + 1}.xml`] = '<worksheet><sheetData><row><c><v>1</v></c></row></sheetData></worksheet>'
+    const m = await extraerTextoAislado(zip(archivos))
+    assert.equal(m.hojas.length, 50)
+    assert.equal(m.masHojas, 70)
+    assert.ok(m.hojas.every((h) => h.hoja.length <= 100))
+})
+
+test('PowerPoint: el orden es el de la presentación aunque r:id venga antes que id', async () => {
+    const diapo = (t) => `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>${t}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`
+    const pptx = zip({
+        'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="rId2" id="256"/><p:sldId r:id="rId1" id="257"/></p:sldIdLst></p:presentation>',
+        'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/><Relationship Id="rId2" Target="slides/slide2.xml"/></Relationships>',
+        'ppt/slides/slide1.xml': diapo('UNO'),
+        'ppt/slides/slide2.xml': diapo('DOS'),
+    })
+    assert.equal((await extraerTextoAislado(pptx)).texto, '### Diapositiva 1\nDOS\n\n### Diapositiva 2\nUNO')
+})
+
+test('XML armado (etiquetas y comentarios sin cerrar) se lee rápido, sin colgarse', async () => {
+    const malo = `<w:document><w:body><w:p><w:r><w:t>hola</w:t></w:r></w:p>${'<a'.repeat(200000)}<!--${'<!--'.repeat(100000)}`
+    const t = Date.now()
+    const r = await extraerTextoAislado(zip({ 'word/document.xml': malo }))
+    assert.equal(r.texto, 'hola')
+    assert.ok(Date.now() - t < 5000, `tardó ${Date.now() - t} ms`)
+})
+
+test('ver_adjunto: un html con "<" sin cerrar no traba el proceso', async () => {
+    documento('X7', 'text/html', 'pagina.html', 1024 * 1024)
+    __setDepsAdjuntosParaTests({ descargar: async () => Buffer.from(`<p>Hola &amp; chau</p><script>x</script>${'<'.repeat(1024 * 1024 - 40)}`) })
+    try {
+        const t = Date.now()
+        const r = await llamar('ver_adjunto', { id: 'X7' })
+        assert.ok(Date.now() - t < 2000, `tardó ${Date.now() - t} ms`)
+        assert.match(r.content[1].text, /^Hola & chau/)
+        assert.doesNotMatch(r.content[1].text, /\bx\b/)
+    } finally {
+        __setDepsAdjuntosParaTests()
+    }
+})
+
+test('descargar_adjunto: nombres con caracteres de Windows o de dirección de texto', () => {
+    assert.equal(nombreSeguro('factura:x*?.pdf', 'A', 'application/pdf'), 'factura_x__.pdf')
+    assert.equal(nombreSeguro('foto\u202Egpj.exe', 'A', 'image/jpeg'), 'fotogpj.exe')
+    assert.equal(nombreSeguro('  informe.docx. ', 'A', 'x'), 'informe.docx')
 })
