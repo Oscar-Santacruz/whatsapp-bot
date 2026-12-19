@@ -310,7 +310,7 @@ test('con el tope agotado no baja el link ni decodifica nada', async () => {
     process.env.MCP_ENVIO_POR_MIN = '0'
     const r = await llamar('enviar_archivo', { orgId: 'personal', chat: GRUPO, url: 'https://8.8.8.8/video.mp4', confirmadoPorElUsuario: true })
     assert.equal(r.isError, true)
-    assert.match(r.texto, /Tope de 0 mensajes por minuto desde el MCP. Probá de nuevo en 60 s. No mandé nada/)
+    assert.match(r.texto, /Tope de 0 mensajes por minuto desde el MCP. Probá de nuevo en 60 s. No mandé nada en este intento/)
     assert.equal(encolados.length, 0)
 })
 

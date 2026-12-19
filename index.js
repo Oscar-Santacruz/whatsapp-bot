@@ -106,7 +106,12 @@ app.use(bloqueoPorFallosDeAuth)
 // pocos pedidos a la vez se acercaban al heap del contenedor.
 const jsonGeneral = express.json({ limit: '50mb' })
 const jsonMcp = express.json({ limit: Math.ceil((maxBytesArchivo() * 4) / 3) + 3 * 1024 * 1024 })
-app.use((req, res, next) => (req.path === '/mcp' || req.path.startsWith('/mcp/') ? jsonMcp : jsonGeneral)(req, res, next))
+// En minúsculas: Express no distingue mayúsculas en las rutas, así que /MCP también llega al MCP.
+const esRutaMcp = (p) => {
+    const ruta = p.toLowerCase()
+    return ruta === '/mcp' || ruta.startsWith('/mcp/')
+}
+app.use((req, res, next) => (esRutaMcp(req.path) ? jsonMcp : jsonGeneral)(req, res, next))
 
 const PORT = process.env.PORT || 3001
 const API_TOKEN = process.env.API_TOKEN || 'test-secret-local'
