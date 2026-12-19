@@ -21,6 +21,7 @@ import {
 import { exportSessionData, importSessionData, EXPORT_PAGE_MAX } from './lib/session-transfer.js'
 import {
     enqueueText,
+    enqueueArchivoMcp,
     enqueueDocument,
     enqueueCompound,
     enqueueImage,
@@ -61,6 +62,7 @@ import { getGroupMeta, setGroupMeta } from './lib/group-cache.js'
 import { startMemoryMonitor } from './lib/memory-monitor.js'
 import { montarMcp, setProveedorSesion as setProveedorSesionMcp } from './lib/mcp.js'
 import { setColaEnvio } from './lib/mcp-envio.js'
+import { maxBytesArchivo } from './lib/mcp-archivo.js'
 import { servirPaginaVincular } from './lib/pagina-vincular.js'
 import { bloqueoPorFallosDeAuth, limitar } from './lib/rate-limit.js'
 
@@ -99,7 +101,17 @@ app.set('trust proxy', process.env.RATE_LIMIT_TRUST_PROXY || 'loopback, linkloca
 app.use(cors())
 // Antes del body parser: a una IP bloqueada no se le lee ni el cuerpo (hasta 50 MB).
 app.use(bloqueoPorFallosDeAuth)
-app.use(express.json({ limit: '50mb' }))
+// /mcp tiene su propio tope: lo que ocupa en base64 el archivo más grande de enviar_archivo
+// (MCP_ARCHIVO_MAX_MB, 16 → ~21 MB) más 3 MB para el resto del JSON. Con los 50 MB del resto de la API, unos
+// pocos pedidos a la vez se acercaban al heap del contenedor.
+const jsonGeneral = express.json({ limit: '50mb' })
+const jsonMcp = express.json({ limit: Math.ceil((maxBytesArchivo() * 4) / 3) + 3 * 1024 * 1024 })
+// En minúsculas: Express no distingue mayúsculas en las rutas, así que /MCP también llega al MCP.
+const esRutaMcp = (p) => {
+    const ruta = p.toLowerCase()
+    return ruta === '/mcp' || ruta.startsWith('/mcp/')
+}
+app.use((req, res, next) => (esRutaMcp(req.path) ? jsonMcp : jsonGeneral)(req, res, next))
 
 const PORT = process.env.PORT || 3001
 const API_TOKEN = process.env.API_TOKEN || 'test-secret-local'
@@ -975,8 +987,10 @@ app.get('/vincular', servirPaginaVincular)
 // MCP_ORG_IDS; sin esas dos variables responde 404.
 // El MCP usa la sesión solo para leer: el número de un @lid (store local de Baileys) y los títulos de grupos.
 setProveedorSesionMcp(getSession)
-// enviar_mensaje (solo sesiones habilitadas, ver lib/mcp-envio.js) sale por la cola, con la pausa anti-baneo.
-setColaEnvio({ encolar: enqueueText, estado: getJobStatus })
+// enviar_mensaje y enviar_archivo (solo sesiones habilitadas, ver lib/mcp-envio.js) salen por la cola, con la
+// pausa anti-baneo.
+// enviar_archivo usa la misma cola: cada tipo va por su enqueue, como /send-image, /send-video, etc.
+setColaEnvio({ encolar: enqueueText, estado: getJobStatus, encolarArchivo: enqueueArchivoMcp })
 montarMcp(app)
 
 app.get('/health', (_req, res) => {
