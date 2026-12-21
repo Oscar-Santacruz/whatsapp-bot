@@ -139,6 +139,23 @@ Defaults documentados al lado de cada variable:
 - Comillas simples en JS, sin punto y coma final (ver `lib/*.js`).
 - Errores no relanzables se loguean con prefijo `[<modulo> <orgId>]`.
 
+## Cuánto probar según el riesgo
+
+El nivel lo da lo que toca el cambio, no su tamaño: una línea en `lib/queue.js` es nivel alto. Si toca dos niveles, o dudás, va el más alto.
+
+| Nivel | Qué entra | Cuánto se prueba |
+|---|---|---|
+| **Bajo** | Docs y textos de log o de ayuda que no cambian lógica: `AGENTS.md`, los textos de `lib/pagina-vincular.js` | Una vez: `npm test` o el CI del PR. Si es solo docs el CI no corre: releer el diff y comprobar rutas y comandos. No midas, no compares antes y después, no repitas lo que ya pasó. |
+| **Medio** | Lógica que no manda, no pierde ni expone mensajes: `lib/memory-monitor.js`, `lib/log-level.js` | Un test en `test/` del comportamiento nuevo y el CI en verde sobre el último commit. |
+| **Alto** | Envíos, ruteo del webhook, sesiones, base y permisos: `index.js`, `lib/queue.js`, `lib/batch.js`, `lib/org-inbound-webhook.js`, `lib/inbound-route.js`, `lib/whatsapp.js`, `lib/session-transfer.js`, `lib/db.js`, `lib/nombres.js`, `lib/contacts.js`, `lib/mcp.js`, `lib/mcp-envio.js`, `lib/mcp-archivo.js`, `lib/private-orgs.js`, `lib/rate-limit.js` | Completa. Antes de mergear: el caso real en un test, los bordes que apliquen (mensaje repetido, reconexión, rechazo tardío, otra org) y `/judgment-day` (si la skill no está, una verificación aparte de un agente que no escribió el cambio). Tras el deploy: `/health` y el log comprobados. |
+
+- Las rutas son ejemplos, no la lista completa: el código que escribe plata, permisos, facturas, mensajes o el esquema de la base es nivel alto aunque su carpeta no figure.
+- **Todo bug, en cualquier nivel**: primero reproducirlo, después entender la causa y recién ahí arreglar. Mirá el test fallar antes de tocar el código, con `npm test` o con un primer push solo con el test al PR en draft. Queda ese test o, si no aplica, un check o una regla. Si no lo pudiste reproducir, no lo arregles a ciegas: decí qué probaste.
+- Decí «anda» o «listo» solo de lo que corriste o leíste, y nombrá lo que quedó sin comprobar.
+- Hacé lo que se pidió. Otro arreglo que veas en el camino va anotado al final, sin tocarlo.
+- Lo que dice otro agente también se comprueba: si el código o una prueba confirman su objeción, arreglala; si no, dejá escrito por qué. En nivel alto no se mergea con una objeción abierta: la cierra quien revisó o una segunda verificación más a fondo.
+- El workflow estándar de abajo no cambia.
+
 ## Reviews
 - Para cambios sensibles (envío de mensajes, contrato de webhook, persistencia) correr `/judgment-day` (dual review adversarial) antes de mergear.
 
