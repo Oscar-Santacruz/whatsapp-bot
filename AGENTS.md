@@ -154,18 +154,18 @@ El nivel lo da lo que toca el cambio, no su tamaño: una línea en `lib/queue.js
 - Decí «anda» o «listo» solo de lo que corriste o leíste, y nombrá lo que quedó sin comprobar.
 - Hacé lo que se pidió. Otro arreglo que veas en el camino va anotado al final, sin tocarlo.
 - Lo que dice otro agente también se comprueba: si el código o una prueba confirman su objeción, arreglala; si no, dejá escrito por qué. En nivel alto no se mergea con una objeción abierta: la cierra quien revisó o una segunda verificación más a fondo.
-- El workflow estándar de abajo no cambia.
+- La verificación aparte (`/judgment-day` o, si la skill no está, otro agente) es solo para el nivel alto o cuando hay dudas (regla de Oscar, 21/12).
 
 ## Reviews
-- Para cambios sensibles (envío de mensajes, contrato de webhook, persistencia) correr `/judgment-day` (dual review adversarial) antes de mergear.
+- Para cambios de nivel alto (envío de mensajes, contrato de webhook, persistencia; ver "Cuánto probar según el riesgo") o con dudas, correr `/judgment-day` (dual review adversarial) antes de mergear.
 
 ## Workflow estándar de cambio (procedimiento canónico)
 
-Este es el flujo COMPLETO que se aplica a cualquier cambio funcional. Para cambios solo a `AGENTS.md` u otros docs, los pasos 7 (deploy) y 8 (memoria sobre código) son opcionales — un commit + push alcanza.
+Este es el flujo que se aplica a cualquier cambio funcional; los pasos 2 y 3 van solo en nivel alto o con dudas. En nivel medio alcanza con el test y el CI en verde. Para cambios solo a `AGENTS.md` u otros docs, los pasos 7 (deploy) y 8 (memoria sobre código) son opcionales — un commit + push alcanza.
 
 0. **Sincronizar antes de empezar** — `git fetch origin && git log HEAD..origin/main`. Si hay commits upstream → `git pull --rebase` ANTES de implementar. Implementar sobre base stale invalida la review posterior.
 1. **Implementar el cambio** — ediciones mínimas y atómicas.
-2. **Judgment Day** — `/judgment-day` sobre los archivos modificados. Dos jueces ciegos en paralelo, criterios técnicos.
+2. **Judgment Day** (solo nivel alto o con dudas) — `/judgment-day` sobre los archivos modificados. Dos jueces ciegos en paralelo, criterios técnicos.
 3. **Fix loop**:
    - Issues CRITICAL o WARNING (real) **confirmados por ambos jueces** → aplicar fix automático y re-juzgar.
    - Issues confirmados por **un solo juez** → revisar manualmente con el usuario, no auto-fixear.
