@@ -43,6 +43,7 @@ function copiar(tabla, sql, ...params) {
     return filas
 }
 copiar('avisos_lista', `SELECT * FROM avisos_lista`)
+copiar('avisos_miembros', `SELECT * FROM avisos_miembros`)
 const cfg = configAviso()
 if (cfg.falta !== undefined || !cfg.jevKey) {
     console.error(`No se puede medir: falta ${cfg.falta ?? (cfg.orgId ? 'TYPESAFE_API_KEY' : 'AVISO_ORG_ID')}`)

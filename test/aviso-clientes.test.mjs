@@ -30,7 +30,7 @@ const envBase = {
 const { db } = await import('../lib/db.js')
 const { saveMessage, saveHistoryMessages } = await import('../lib/store.js')
 const { guardarLidDeLaKey } = await import('../lib/nombres.js')
-const { agregarALista, quitarDeLista, verLista } = await import('../lib/aviso-lista.js')
+const { chatsVigilados, agregarALista, quitarDeLista, verLista } = await import('../lib/aviso-lista.js')
 const { atenderMensaje } = await import('../lib/mcp.js')
 const { configAviso, revisarAvisos, arrancarAvisos, __reiniciarAvisosParaTests } = await import('../lib/aviso-clientes.js')
 
@@ -65,6 +65,18 @@ const jevDice = (p) => () => Response.json({ model: 'jev-1.14.0', answers: { esp
 const okRutina = () => Response.json({ type: 'routine_fire', claude_code_session_id: 'session_x' })
 const errorRutina = (status, type, headers = {}) => () => Response.json({ type: 'error', error: { type } }, { status, headers })
 
+// Lo que WhatsApp dice de los grupos: `{ [jid]: { participants } }`, o una función que falla.
+let metas = {}
+let lecturas = 0
+const sock = {
+    user: { id: '595981000099:3@s.whatsapp.net', lid: '999999999999999:3@lid' },
+    groupFetchAllParticipating: async () => {
+        lecturas++
+        return typeof metas === 'function' ? metas() : metas
+    },
+}
+const enGrupo = (...ids) => ({ participants: ids.map((id) => (typeof id === 'string' ? { id } : id)) })
+
 beforeEach(async () => {
     for (const k of Object.keys(process.env)) if (k.startsWith('AVISO_')) delete process.env[k]
     delete process.env.TYPESAFE_API_KEY
@@ -72,6 +84,9 @@ beforeEach(async () => {
     db.exec('DELETE FROM message_store')
     db.exec('DELETE FROM outgoing_queue')
     db.exec('DELETE FROM avisos_lista')
+    db.exec('DELETE FROM avisos_miembros')
+    metas = {}
+    lecturas = 0
     agregarALista('personal', [GRUPO, OTRO], 'cliente', T0 - 3 * MIN)
     agregarALista('personal', ['595981000002'], 'equipo')
     agregarALista('personal', ['595981000003'], 'ignorar')
@@ -83,7 +98,7 @@ beforeEach(async () => {
     responder = okRutina
     db.exec('DELETE FROM chat_names')
     conectada = true
-    clearInterval(arrancarAvisos(() => ({ isConnected: conectada })))
+    clearInterval(arrancarAvisos(() => ({ isConnected: conectada, sock })))
     await prender()
 })
 
@@ -285,7 +300,9 @@ test('clientes_aviso dice si el aviso anda: apagado, con Jev y con la última fa
     const ver = async () => JSON.parse((await atenderMensaje({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'clientes_aviso', arguments: {} } })).result.content[0].text).aviso
     delete process.env.AVISO_RUTINA_TOKEN
     arrancarAvisos(() => ({ isConnected: true }))
-    assert.deepEqual(await ver(), { activo: false, motivo: 'falta AVISO_RUTINA_TOKEN', conJev: false, sesionConectada: true, ultimaSenal: null, ultimaFalla: null, ultimaFallaJev: null })
+    const { gruposLeidos, ...apagado } = await ver()
+    assert.ok(gruposLeidos)
+    assert.deepEqual(apagado, { activo: false, motivo: 'falta AVISO_RUTINA_TOKEN', conJev: false, sesionConectada: true, ultimaSenal: null, ultimaFalla: null, ultimaFallaJev: null })
     process.env.AVISO_RUTINA_TOKEN = TOKEN
     process.env.TYPESAFE_API_KEY = 'clave-jev'
     clearInterval(arrancarAvisos(() => ({ isConnected: true })))
@@ -315,6 +332,68 @@ test('clientes_aviso muestra la sesión caída, a Jev fallando y un error intern
     clearInterval(arrancarAvisos(() => null))
     await revisarAvisos(T0 + 31 * MIN)
     assert.equal(estado.sesionConectada, false)
+})
+
+test('se mira el privado de quien está en un grupo de clientes, no el de los nuestros ni el del dueño', async () => {
+    const [NUEVA, NUESTRA, DUENO] = ['595981000050@s.whatsapp.net', '595981000002@s.whatsapp.net', '595981000099@s.whatsapp.net']
+    metas = {
+        [GRUPO]: enGrupo({ id: '555555555555555@lid', phoneNumber: NUEVA }, NUESTRA, '595981000003@s.whatsapp.net', { id: '999999999999999@lid', phoneNumber: DUENO }),
+        [AJENO]: enGrupo('595981000060@s.whatsapp.net'), // un grupo que no está en la lista
+    }
+    await revisarAvisos(T0 + 60 * MIN)
+    assert.deepEqual(chatsVigilados('personal'), [GRUPO, OTRO, NUEVA].sort())
+    for (const chat of [NUEVA, NUESTRA, DUENO, '595981000003@s.whatsapp.net', '595981000060@s.whatsapp.net']) llega(chat, null, 'no anda', T0 + 61 * MIN)
+    await revisarAvisos(T0 + 65 * MIN)
+    assert.deepEqual(JSON.parse(pedidos[0].texto).chats.map((c) => c.chat), [NUEVA])
+})
+
+test('los grupos se leen una vez por hora: quien entra se suma con lo que escribió desde la última lectura y quien sale deja de mirarse', async () => {
+    const [ANA, BETO] = ['595981000050@s.whatsapp.net', '595981000051@s.whatsapp.net']
+    metas = { [GRUPO]: enGrupo(ANA) }
+    await revisarAvisos(T0 + 60 * MIN)
+    const antes = lecturas
+    metas = { [GRUPO]: enGrupo(BETO) }
+    llega(BETO, null, 'hola, soy nuevo, no puedo entrar', T0 + 80 * MIN)
+    await revisarAvisos(T0 + 90 * MIN)
+    assert.equal(lecturas, antes)
+    await revisarAvisos(T0 + 121 * MIN)
+    assert.equal(lecturas, antes + 1)
+    assert.deepEqual(JSON.parse(pedidos[0].texto).chats.map((c) => c.chat), [BETO])
+    llega(ANA, null, 'ya no soy cliente', T0 + 122 * MIN)
+    await revisarAvisos(T0 + 126 * MIN)
+    assert.equal(pedidos.length, 1)
+})
+
+test('si los grupos no se pueden leer, o falta un número, no se deja de mirar a nadie', async (t) => {
+    const ANA = '595981000050@s.whatsapp.net'
+    metas = { [GRUPO]: enGrupo(ANA) }
+    await revisarAvisos(T0 + 60 * MIN)
+    const respuestas = [() => { throw new Error('rate-overlimit') }, () => null, () => ({}), () => ({ [GRUPO]: enGrupo() }), () => ({ [GRUPO]: enGrupo('777777777777777@lid') })]
+    for (const [i, r] of respuestas.entries()) {
+        metas = r
+        await revisarAvisos(T0 + (125 + i * 65) * MIN)
+        assert.ok(chatsVigilados('personal').includes(ANA), `caso ${i}`)
+    }
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    metas = () => new Promise(() => {})
+    const pasada = revisarAvisos(T0 + 600 * MIN)
+    await new Promise(setImmediate)
+    t.mock.timers.tick(15_000)
+    await pasada
+    assert.ok(chatsVigilados('personal').includes(ANA))
+})
+
+test('quitar a alguien que está en un grupo de clientes dice que sigue, y con ignorar queda afuera', async () => {
+    const ANA = '595981000050@s.whatsapp.net'
+    metas = { [GRUPO]: enGrupo(ANA) }
+    await revisarAvisos(T0 + 60 * MIN)
+    assert.throws(() => quitarDeLista('personal', [ANA]), /Sigue por estar en un grupo de clientes.*ignorar/)
+    agregarALista('personal', [ANA], 'ignorar')
+    assert.ok(!chatsVigilados('personal').includes(ANA))
+    quitarDeLista('personal', [ANA])
+    assert.ok(chatsVigilados('personal').includes(ANA))
+    quitarDeLista('personal', [GRUPO])
+    assert.deepEqual(chatsVigilados('personal'), [OTRO])
 })
 
 test('si no se puede preparar la base, el aviso queda apagado y el bot sigue', (t) => {
