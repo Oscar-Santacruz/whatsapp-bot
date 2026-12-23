@@ -22,7 +22,7 @@ test('un pedido, una pregunta corta, un sí, una foto o un audio sí esperan', (
     ]
     for (const texto of casos) assert.equal(esTrivial({ tipo: 'texto', texto }), false, texto)
     // Un tipo que no conocemos (una videonota, un pedido) también: ante la duda se avisa.
-    for (const tipo of ['imagen', 'ptv', 'order', 'encuesta']) assert.equal(esTrivial({ tipo, texto: null }), false, tipo)
+    for (const tipo of ['imagen', 'placeholder', 'ptv', 'order', 'encuesta']) assert.equal(esTrivial({ tipo, texto: null }), false, tipo)
     assert.equal(esTrivial({ tipo: 'gif', texto: 'esto me sale siempre' }), false)
     assert.equal(esTrivial({ tipo: 'imagen', texto: 'ok' }), false)
     assert.equal(esTrivial({ tipo: 'nota de voz', texto: '(12 s, sin transcribir)' }), false)

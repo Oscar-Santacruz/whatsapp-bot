@@ -21,7 +21,9 @@ const PASO_MS = 60_000
 const real = new Database(path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'bot.db'), { readonly: true, fileMustExist: true })
 const temporal = fs.mkdtempSync(path.join(os.tmpdir(), 'medir-jev-'))
 process.env.DATA_DIR = temporal
+// La copia tiene los textos de los chats: se borra termine como termine.
 process.on('exit', () => fs.rmSync(temporal, { recursive: true, force: true }))
+for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(s, () => process.exit(1))
 // Para medir no hace falta la rutina: si todavía no está, van valores de relleno que no se usan.
 process.env.AVISO_RUTINA_ID ||= 'trig_medicion'
 process.env.AVISO_RUTINA_TOKEN ||= 'sin-uso'
@@ -29,7 +31,7 @@ process.env.AVISO_RUTINA_TOKEN ||= 'sin-uso'
 const { db } = await import('../lib/db.js')
 const { configAviso, chatsPendientes, charlaParaJev, jidsDelChat, marcarDecididos, __reiniciarAvisosParaTests } = await import('../lib/aviso-clientes.js')
 const { guardarLids } = await import('../lib/nombres.js')
-const { MODELO, UMBRAL, esIlegible, probabilidadDeEsperar } = await import('../lib/aviso-jev.js')
+const { MODELO, UMBRAL, esLegible, probabilidadDeEsperar } = await import('../lib/aviso-jev.js')
 
 /** Copia las filas que da `sql` en la base real a la misma tabla de la temporal. */
 function copiar(tabla, sql, ...params) {
@@ -51,7 +53,7 @@ copiar('chat_names', `SELECT org_id, jid, name, notify, pn, updated_at FROM chat
 copiar('mcp_transcripciones', `SELECT * FROM mcp_transcripciones WHERE org_id = ?`, cfg.orgId)
 guardarLids(
     cfg.orgId,
-    real.prepare(`SELECT DISTINCT remote_jid AS lid, remote_jid_alt AS pn FROM message_store WHERE org_id = ? AND remote_jid LIKE '%@lid' AND remote_jid_alt IS NOT NULL`).all(cfg.orgId)
+    real.prepare(`SELECT DISTINCT remote_jid AS lid, remote_jid_alt AS pn FROM message_store WHERE org_id = ? AND remote_jid LIKE '%@lid' AND remote_jid_alt IS NOT NULL AND from_me = 0`).all(cfg.orgId)
 )
 const jids = cfg.chats.flatMap((c) => JSON.parse(jidsDelChat(cfg, c)))
 const mensajes = real
@@ -106,7 +108,7 @@ console.log(`# ${mensajes.length} mensajes en ${cfg.chats.length} chats, ${delBo
 const sinJev = await repasar(async () => true)
 let fallas = 0
 const conJev = await repasar(async (p, t) => {
-    const ilegible = p.mensajes.some(esIlegible)
+    const ilegible = !p.mensajes.every(esLegible)
     const prob = {}
     if (!ilegible) {
         const charla = charlaParaJev(cfg, p)

@@ -26,6 +26,8 @@ test('mide sobre una copia: no reencola lo que se está mandando, no manda la se
     cola.run('sent', 'AUTOMATICO')
     cola.run('sending', null)
 
+    const marcas = db.prepare(`SELECT * FROM avisos_clientes`).all()
+
     // Un fetch falso adentro del proceso: contesta por Jev y falla ante cualquier otro destino.
     const falso = join(dir, 'fetch-falso.mjs')
     writeFileSync(falso, `globalThis.fetch = async (url) => {
@@ -45,5 +47,5 @@ test('mide sobre una copia: no reencola lo que se está mandando, no manda la se
     assert.match(r.stdout, /señales por día con Jev: \{"2026-12-22":1\}/)
     for (const privado of ['texto privado', '595981000001', 'clave-jev']) assert.ok(!(r.stdout + r.stderr).includes(privado), privado)
     assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM outgoing_queue WHERE status = 'sending'`).get().n, 1, 'la cola real sigue como estaba')
-    assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM avisos_clientes`).get().n, 0)
+    assert.deepEqual(db.prepare(`SELECT * FROM avisos_clientes`).all(), marcas, 'las marcas reales tampoco')
 })
