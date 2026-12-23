@@ -63,6 +63,7 @@ import { startMemoryMonitor } from './lib/memory-monitor.js'
 import { montarMcp, setProveedorSesion as setProveedorSesionMcp } from './lib/mcp.js'
 import { setColaEnvio } from './lib/mcp-envio.js'
 import { maxBytesArchivo } from './lib/mcp-archivo.js'
+import { arrancarAvisos } from './lib/aviso-clientes.js'
 import { servirPaginaVincular } from './lib/pagina-vincular.js'
 import { bloqueoPorFallosDeAuth, limitar } from './lib/rate-limit.js'
 
@@ -1224,4 +1225,5 @@ app.listen(PORT, () => {
     resumeAllWorkers()
     startPayloadPurge()
     startMemoryMonitor()
+    arrancarAvisos()
 })
