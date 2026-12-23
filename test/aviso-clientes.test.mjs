@@ -23,16 +23,15 @@ const TOKEN = 'token-inventado'
 
 const envBase = {
     AVISO_ORG_ID: 'personal',
-    AVISO_GRUPOS: `${GRUPO}, ${OTRO}`,
     AVISO_RUTINA_ID: 'trig_01PRUEBA',
     AVISO_RUTINA_TOKEN: TOKEN,
-    AVISO_EQUIPO: '595981000002',
-    AVISO_IGNORAR: '595981000003',
 }
 
 const { db } = await import('../lib/db.js')
 const { saveMessage, saveHistoryMessages } = await import('../lib/store.js')
-const { guardarLidDeParticipante } = await import('../lib/nombres.js')
+const { guardarLidDeLaKey } = await import('../lib/nombres.js')
+const { agregarALista, quitarDeLista, verLista } = await import('../lib/aviso-lista.js')
+const { atenderMensaje } = await import('../lib/mcp.js')
 const { configAviso, revisarAvisos, arrancarAvisos, __reiniciarAvisosParaTests } = await import('../lib/aviso-clientes.js')
 
 const MIN = 60_000
@@ -51,18 +50,34 @@ function llega(chat, de, message, enviado, llegada = enviado) {
 
 let pedidos = []
 let responder
+let preguntas = []
+let responderJev
 let conectada = true
 globalThis.fetch = async (url, init) => {
+    if (String(url) === 'https://api.typesafe.ai/v1/systemone') {
+        preguntas.push({ init, cuerpo: JSON.parse(init.body) })
+        return responderJev(JSON.parse(init.body))
+    }
     pedidos.push({ url: String(url), init, texto: JSON.parse(init.body).text })
     return responder()
 }
+const jevDice = (p) => () => Response.json({ model: 'jev-1.14.0', answers: { espera_respuesta: { type: 'noul', noul: p } } })
 const okRutina = () => Response.json({ type: 'routine_fire', claude_code_session_id: 'session_x' })
 const errorRutina = (status, type, headers = {}) => () => Response.json({ type: 'error', error: { type } }, { status, headers })
 
 beforeEach(async () => {
     for (const k of Object.keys(process.env)) if (k.startsWith('AVISO_')) delete process.env[k]
+    delete process.env.TYPESAFE_API_KEY
     Object.assign(process.env, envBase)
     db.exec('DELETE FROM message_store')
+    db.exec('DELETE FROM outgoing_queue')
+    db.exec('DELETE FROM avisos_lista')
+    agregarALista('personal', [GRUPO, OTRO])
+    agregarALista('personal', ['595981000002'], 'equipo')
+    agregarALista('personal', ['595981000003'], 'ignorar')
+    db.exec('DELETE FROM mcp_transcripciones')
+    preguntas = []
+    responderJev = jevDice(0.9)
     __reiniciarAvisosParaTests()
     pedidos = []
     responder = okRutina
@@ -104,7 +119,7 @@ test('la señal lleva grupo, cantidad y hora: nunca texto, nombre ni número', a
 
 test('no avisa si contestó el dueño, la secretaria (por número o @lid) o reaccionó alguno', async () => {
     // Así llega en un grupo que usa @lid: el número viene al lado, en la misma key.
-    guardarLidDeParticipante('personal', { participant: SECRETARIA_LID, participantAlt: SECRETARIA })
+    guardarLidDeLaKey('personal', { participant: SECRETARIA_LID, participantAlt: SECRETARIA })
     const respuestas = [
         ['yo', 'ya lo miro'],
         [SECRETARIA, 'ya lo miro'],
@@ -128,6 +143,163 @@ test('una reacción del cliente, un ok, un aviso automático o un grupo que no e
     llega(CLIENTE, CLIENTE, 'te escribo por privado', T0)
     await revisarAvisos(T0 + 10 * MIN)
     assert.equal(pedidos.length, 0)
+})
+
+test('un privado de la lista avisa, esté guardado con el número o con su @lid; los demás privados no existen', async () => {
+    const LID = '333333333333333@lid'
+    quitarDeLista('personal', [GRUPO, OTRO])
+    agregarALista('personal', ['+595 981 000001'])
+    process.env.TYPESAFE_API_KEY = 'clave-jev'
+    __reiniciarAvisosParaTests()
+    guardarLidDeLaKey('personal', { remoteJid: LID, remoteJidAlt: CLIENTE })
+    await prender()
+    llega('595981000099@s.whatsapp.net', '595981000099@s.whatsapp.net', 'ma, comprás pan?', T0)
+    await revisarAvisos(T0 + 5 * MIN)
+    assert.equal(pedidos.length + preguntas.length, 0, 'un chat que no está en la lista no va ni a Jev')
+
+    insertar.run(LID, 'P1', 0, JSON.stringify({ conversation: 'cuánto te debo?' }), null, T0 + 6 * MIN, T0 + 6 * MIN)
+    await revisarAvisos(T0 + 9 * MIN)
+    assert.deepEqual(JSON.parse(pedidos[0].texto).chats, [{ chat: CLIENTE, sinResponder: 1, desde: '11:06' }])
+    assert.ok(!preguntas[0].init.body.includes('595981000001') && !preguntas[0].init.body.includes(LID.split('@')[0]))
+
+    insertar.run(CLIENTE, 'P2', 0, JSON.stringify({ imageMessage: {} }), null, T0 + 30 * MIN, T0 + 30 * MIN)
+    insertar.run(LID, 'P3', 1, JSON.stringify({ conversation: 'recibido!' }), null, T0 + 31 * MIN, T0 + 31 * MIN)
+    await revisarAvisos(T0 + 40 * MIN)
+    assert.equal(pedidos.length, 1, 'contestado por el otro jid del mismo chat')
+})
+
+test('la lista se cambia por el MCP, con el ok del usuario, y vale desde ese momento', async () => {
+    const llamar = async (args) => (await atenderMensaje({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'clientes_aviso', arguments: args } })).result
+    const herramientas = async () => (await atenderMensaje({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).result.tools.map((t) => t.name)
+
+    assert.equal((await llamar({ accion: 'agregar', chats: [AJENO] })).isError, true, 'sin confirmación no cambia')
+    llega(AJENO, CLIENTE, 'de antes de agregarlo', T0)
+    assert.equal(JSON.parse((await llamar({ accion: 'agregar', chats: [AJENO], confirmadoPorElUsuario: true })).content[0].text).cambios, 1)
+    await revisarAvisos(T0 + 10 * MIN)
+    await revisarAvisos(T0 + 20 * MIN)
+    assert.equal(pedidos.length, 0, 'lo que ya estaba no avisa')
+    llega(AJENO, CLIENTE, 'no anda', T0 + 21 * MIN)
+    await revisarAvisos(T0 + 24 * MIN)
+    assert.equal(pedidos.length, 1)
+
+    await llamar({ accion: 'quitar', chats: [AJENO], confirmadoPorElUsuario: true })
+    llega(AJENO, CLIENTE, 'sigue sin andar', T0 + 50 * MIN)
+    await revisarAvisos(T0 + 60 * MIN)
+    assert.equal(pedidos.length, 1, 'fuera de la lista no se mira más')
+
+    // Uno mal escrito no deja la mitad cargada.
+    const antes = verLista('personal')
+    for (const args of [{ chats: ['595981000055', '0981000056'] }, { chats: ['222222222222222@lid'] }, { chats: [] }, { chats: [OTRO], rol: 'equipo' }, { chats: ['595981000055'], rol: 'jefe' }]) {
+        assert.equal((await llamar({ accion: 'agregar', confirmadoPorElUsuario: true, ...args })).isError, true, JSON.stringify(args))
+    }
+    assert.deepEqual(verLista('personal'), antes)
+    assert.ok((await herramientas()).includes('clientes_aviso'))
+    process.env.AVISO_ORG_ID = 'otra-sesion'
+    assert.ok(!(await herramientas()).includes('clientes_aviso'), 'sin una sesión que el MCP lea, no existe')
+})
+
+test('lo que mandó el propio bot por la línea del cliente no cuenta, aunque salga del número con el que escribe', async () => {
+    const encolar = db.prepare(`INSERT INTO outgoing_queue (org_id, phone, kind, status, created_at, sent_message_id) VALUES ('org-del-cliente', ?, 'image', 'sent', ?, ?)`)
+    llega(GRUPO, CLIENTE, { imageMessage: {} }, T0)
+    encolar.run(GRUPO, T0, `M${n}`)
+    await revisarAvisos(T0 + 5 * MIN)
+    assert.equal(pedidos.length, 0)
+    llega(GRUPO, CLIENTE, { imageMessage: {} }, T0 + 6 * MIN)
+    await revisarAvisos(T0 + 10 * MIN)
+    assert.equal(pedidos.length, 1, 'la misma foto escrita por la persona sí avisa')
+})
+
+test('un no firme de Jev no avisa y no se le vuelve a preguntar; lo siguiente que escribe sí se mira', async () => {
+    process.env.TYPESAFE_API_KEY = 'clave-jev'
+    llega(GRUPO, 'yo', 'ya quedó, fijate', T0 - 30_000)
+    llega(GRUPO, CLIENTE, 'quedó perfecto el reporte', T0)
+    responderJev = jevDice(0.05)
+    for (const min of [3, 4, 20, 60]) await revisarAvisos(T0 + min * MIN)
+    assert.equal(pedidos.length, 0)
+    assert.equal(preguntas.length, 1)
+    responderJev = jevDice(0.95)
+    llega(GRUPO, CLIENTE, 'pero ahora no me deja imprimir', T0 + 61 * MIN)
+    await revisarAvisos(T0 + 64 * MIN)
+    assert.equal(pedidos.length, 1)
+    assert.deepEqual(preguntas[1].cuerpo.state, {
+        charla_previa: [{ de: 'equipo', texto: 'ya quedó, fijate' }, { de: 'cliente', texto: 'quedó perfecto el reporte' }],
+        sin_responder: [{ de: 'cliente', texto: 'pero ahora no me deja imprimir' }],
+    })
+})
+
+test('a Jev no le llegan nombres, números, menciones ni el grupo, y la señal sigue sin texto', async () => {
+    process.env.TYPESAFE_API_KEY = 'clave-jev'
+    llega(GRUPO, CLIENTE, '@222222222222222 no me deja cobrar', T0)
+    await revisarAvisos(T0 + 3 * MIN)
+    const { init } = preguntas[0]
+    assert.equal(init.headers.Authorization, 'Bearer clave-jev')
+    for (const privado of ['Inventado', '595981000001', '222222222222222', GRUPO.split('@')[0], 'personal']) assert.ok(!init.body.includes(privado), privado)
+    assert.ok(!pedidos[0].init.body.includes('cobrar'))
+})
+
+test('Jev solo descarta si está seguro: en duda, caído, con una respuesta rara o sin clave, se avisa', async (t) => {
+    const lineas = []
+    t.mock.method(console, 'warn', (...a) => lineas.push(a.join(' ')))
+    const casos = {
+        duda: jevDice(0.3),
+        caido: () => { throw new TypeError('fetch failed') },
+        timeout: () => { throw new DOMException('t', 'TimeoutError') },
+        error: () => Response.json({ eco: 'mensaje privado del cliente' }, { status: 422 }),
+        raro: () => Response.json({ answers: {} }),
+        fueraDeRango: jevDice(7),
+        noEsJson: () => new Response('<html>'),
+    }
+    for (const [nombre, respuesta] of Object.entries(casos)) {
+        db.exec('DELETE FROM message_store')
+        __reiniciarAvisosParaTests()
+        await prender()
+        process.env.TYPESAFE_API_KEY = 'clave-jev'
+        pedidos = []
+        responderJev = respuesta
+        llega(GRUPO, CLIENTE, 'quedó perfecto el reporte', T0)
+        assert.equal((await revisarAvisos(T0 + 3 * MIN)).enviado, true, nombre)
+    }
+    assert.ok(!lineas.join('\n').includes('privado') && !lineas.join('\n').includes('clave-jev'))
+})
+
+test('lo que Jev no puede leer avisa sin preguntarle; un audio ya transcripto sí se le pregunta', async () => {
+    process.env.TYPESAFE_API_KEY = 'clave-jev'
+    responderJev = jevDice(0.01)
+    llega(GRUPO, CLIENTE, 'quedó perfecto', T0)
+    llega(GRUPO, CLIENTE, { audioMessage: { ptt: true, seconds: 9 } }, T0)
+    llega(OTRO, CLIENTE, { imageMessage: {} }, T0)
+    assert.equal((await revisarAvisos(T0 + 3 * MIN)).chats, 2)
+    assert.equal(preguntas.length, 0)
+    llega(GRUPO, CLIENTE, { audioMessage: { ptt: true, seconds: 9 } }, T0 + 20 * MIN)
+    db.prepare(`INSERT INTO mcp_transcripciones (org_id, message_id, texto, created_at) VALUES ('personal', ?, 'de diez, muchas gracias', 0)`).run(`M${n}`)
+    await revisarAvisos(T0 + 23 * MIN)
+    assert.equal(pedidos.length, 1)
+    assert.equal(preguntas[0].cuerpo.state.sin_responder[0].texto, 'de diez, muchas gracias')
+})
+
+test('con varios grupos, Jev saca uno y avisa el otro; si la señal falla el reintento no le vuelve a preguntar', async () => {
+    process.env.TYPESAFE_API_KEY = 'clave-jev'
+    llega(GRUPO, CLIENTE, 'quedó perfecto el reporte', T0)
+    llega(OTRO, CLIENTE, 'cuándo lo tienen?', T0)
+    responderJev = (cuerpo) => jevDice(cuerpo.state.sin_responder[0].texto.includes('perfecto') ? 0.02 : 0.98)()
+    responder = errorRutina(500, 'api_error')
+    await revisarAvisos(T0 + 3 * MIN)
+    responder = okRutina
+    await revisarAvisos(T0 + 5 * MIN)
+    assert.equal(preguntas.length, 2)
+    assert.deepEqual(JSON.parse(pedidos.at(-1).texto).chats.map((c) => c.chat), [OTRO])
+})
+
+test('de noche y con el tope cumplido no se le pregunta a Jev', async () => {
+    process.env.TYPESAFE_API_KEY = 'clave-jev'
+    process.env.AVISO_MAX_POR_HORA = '1'
+    llega(GRUPO, CLIENTE, 'no anda', T0)
+    await revisarAvisos(T0 + 3 * MIN)
+    llega(OTRO, CLIENTE, 'una consulta', T0 + 5 * MIN)
+    await revisarAvisos(T0 + 9 * MIN)
+    llega(OTRO, CLIENTE, 'otra', T0 + 12 * 60 * MIN)
+    await revisarAvisos(T0 + 13 * 60 * MIN)
+    assert.equal(preguntas.length, 1)
 })
 
 test('varios grupos a la vez salen en una sola señal, el que espera hace más primero', async () => {
@@ -283,11 +455,8 @@ test('el token no aparece en ningún log, ni cuando falla', async (t) => {
 test('apagado sin configurar, a medias o con una sesión que el MCP no lee', async () => {
     const casos = [
         { AVISO_ORG_ID: 'otra-sesion' },
-        { AVISO_GRUPOS: '595981000001@s.whatsapp.net' },
-        { AVISO_GRUPOS: '' },
         { AVISO_RUTINA_ID: 'trig_x/../../otra' },
         { AVISO_RUTINA_TOKEN: '' },
-        { AVISO_EQUIPO: '0981000002' },
         { AVISO_HORARIO: '22-6' },
         { AVISO_MAX_POR_HORA: '0' },
         { AVISO_ESPERA_S: 'tres' },
