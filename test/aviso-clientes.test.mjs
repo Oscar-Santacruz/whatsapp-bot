@@ -31,7 +31,8 @@ const envBase = {
 }
 
 const { db } = await import('../lib/db.js')
-const { guardarLids } = await import('../lib/nombres.js')
+const { saveMessage, saveHistoryMessages } = await import('../lib/store.js')
+const { guardarLidDeParticipante } = await import('../lib/nombres.js')
 const { configAviso, revisarAvisos, arrancarAvisos, __reiniciarAvisosParaTests } = await import('../lib/aviso-clientes.js')
 
 const MIN = 60_000
@@ -50,6 +51,7 @@ function llega(chat, de, message, enviado, llegada = enviado) {
 
 let pedidos = []
 let responder
+let conectada = true
 globalThis.fetch = async (url, init) => {
     pedidos.push({ url: String(url), init, texto: JSON.parse(init.body).text })
     return responder()
@@ -64,9 +66,17 @@ beforeEach(async () => {
     __reiniciarAvisosParaTests()
     pedidos = []
     responder = okRutina
-    // La primera pasada deja la marca de "desde acá miro".
-    await revisarAvisos(T0 - MIN)
+    db.exec('DELETE FROM chat_names')
+    conectada = true
+    clearInterval(arrancarAvisos(() => ({ isConnected: conectada })))
+    await prender()
 })
+
+/** La sesión conecta, espera el minuto de asentarse y queda la marca de "desde acá miro". */
+async function prender() {
+    await revisarAvisos(T0 - 2 * MIN)
+    await revisarAvisos(T0 - MIN)
+}
 
 test('un cliente sin respuesta a los 3 minutos dispara la rutina una sola vez', async () => {
     llega(GRUPO, CLIENTE, 'no me deja cerrar la caja', T0)
@@ -93,7 +103,8 @@ test('la señal lleva grupo, cantidad y hora: nunca texto, nombre ni número', a
 })
 
 test('no avisa si contestó el dueño, la secretaria (por número o @lid) o reaccionó alguno', async () => {
-    guardarLids('personal', [{ lid: SECRETARIA_LID, pn: SECRETARIA }])
+    // Así llega en un grupo que usa @lid: el número viene al lado, en la misma key.
+    guardarLidDeParticipante('personal', { participant: SECRETARIA_LID, participantAlt: SECRETARIA })
     const respuestas = [
         ['yo', 'ya lo miro'],
         [SECRETARIA, 'ya lo miro'],
@@ -153,9 +164,68 @@ test('de noche no avisa: sale todo junto a las 8', async () => {
 test('al prenderlo o al vincular no avisa lo viejo', async () => {
     __reiniciarAvisosParaTests()
     llega(GRUPO, CLIENTE, 'de antes de prenderlo', T0 - 30 * MIN)
-    await revisarAvisos(T0)
+    await prender()
     await revisarAvisos(T0 + 10 * MIN)
     assert.equal(pedidos.length, 0)
+})
+
+test('con la rutina en pausa más de un día el pendiente no se pierde', async () => {
+    llega(GRUPO, CLIENTE, 'no anda', T0)
+    responder = errorRutina(400, 'invalid_request_error')
+    for (let h = 1; h <= 48; h++) await revisarAvisos(T0 + h * 60 * MIN)
+    responder = okRutina
+    assert.equal((await revisarAvisos(T0 + 49 * 60 * MIN)).enviado, true)
+})
+
+test('un mensaje que WhatsApp entrega tarde, con su hora vieja, también avisa', async () => {
+    llega(GRUPO, CLIENTE, 'no anda', T0 + 5000)
+    await revisarAvisos(T0 + 4 * MIN)
+    llega(GRUPO, CLIENTE, 'URGENTE no puedo facturar', T0, T0 + 6 * MIN)
+    await revisarAvisos(T0 + 14 * MIN)
+    assert.equal(pedidos.length, 2)
+    await revisarAvisos(T0 + 60 * MIN)
+    assert.equal(pedidos.length, 2)
+})
+
+test('caída o recién conectada no avisa: puede faltar lo que se contestó desde el teléfono', async () => {
+    llega(GRUPO, CLIENTE, 'no anda', T0)
+    conectada = false
+    await revisarAvisos(T0 + 5 * MIN)
+    conectada = true
+    await revisarAvisos(T0 + 6 * MIN)
+    llega(GRUPO, 'yo', 'ya está', T0 + 2 * MIN, T0 + 6 * MIN + 5000)
+    await revisarAvisos(T0 + 7 * MIN)
+    await revisarAvisos(T0 + 20 * MIN)
+    assert.equal(pedidos.length, 0)
+})
+
+test('el historial guarda quién escribió aunque venga fuera de la key', () => {
+    const enviado = Math.floor(Date.now() / 1000) - 60
+    saveHistoryMessages('personal', [
+        { key: { remoteJid: GRUPO, id: 'H1', fromMe: false }, participant: SECRETARIA, messageTimestamp: enviado, message: { conversation: 'ya está' } },
+    ])
+    saveMessage('personal', { key: { remoteJid: GRUPO, id: 'V1', fromMe: false, participant: CLIENTE }, messageTimestamp: enviado, message: { conversation: 'hola' } })
+    const filas = db.prepare(`SELECT message_id, participant FROM message_store ORDER BY message_id`).all()
+    assert.deepEqual(filas.map((f) => [f.message_id, f.participant]), [['H1', SECRETARIA], ['V1', CLIENTE]])
+})
+
+test('si la señal salió pero no se pudo anotar, no se repite cada 30 segundos', async () => {
+    llega(GRUPO, CLIENTE, 'no anda', T0)
+    db.exec(`CREATE TEMP TRIGGER disco_lleno BEFORE UPDATE ON avisos_clientes BEGIN SELECT RAISE(ABORT, 'disk is full'); END`)
+    try {
+        for (let min = 3; min < 60; min++) await revisarAvisos(T0 + min * MIN)
+    } finally {
+        db.exec('DROP TRIGGER disco_lleno')
+    }
+    assert.equal(pedidos.length, 1)
+})
+
+test('un timeout cuenta para el tope por hora: pudo haber abierto una sesión', async () => {
+    process.env.AVISO_MAX_POR_HORA = '2'
+    llega(GRUPO, CLIENTE, 'no anda', T0)
+    responder = () => { throw new DOMException('t', 'TimeoutError') }
+    for (let min = 3; min < 60; min++) await revisarAvisos(T0 + min * MIN)
+    assert.equal(pedidos.length, 2)
 })
 
 test('si la señal falla se reintenta con espera y no se pierde el pendiente', async () => {
@@ -199,12 +269,12 @@ test('pasado el tope por hora no dispara más; lo pendiente sale cuando se liber
 test('el token no aparece en ningún log, ni cuando falla', async (t) => {
     const lineas = []
     for (const nivel of ['log', 'warn', 'error']) t.mock.method(console, nivel, (...a) => lineas.push(a.join(' ')))
-    clearInterval(arrancarAvisos())
+    clearInterval(arrancarAvisos(() => ({ isConnected: true })))
     llega(GRUPO, CLIENTE, 'no anda', T0)
     responder = errorRutina(401, 'authentication_error')
     await revisarAvisos(T0 + 3 * MIN)
     delete process.env.AVISO_RUTINA_ID
-    assert.equal(arrancarAvisos(), null)
+    assert.equal(arrancarAvisos(() => null), null)
     assert.ok(lineas.some((l) => l.includes('401 authentication_error')))
     assert.ok(lineas.some((l) => l.includes('falta AVISO_RUTINA_ID')))
     assert.ok(!lineas.join('\n').includes(TOKEN))
@@ -217,15 +287,22 @@ test('apagado sin configurar, a medias o con una sesión que el MCP no lee', asy
         { AVISO_GRUPOS: '' },
         { AVISO_RUTINA_ID: 'trig_x/../../otra' },
         { AVISO_RUTINA_TOKEN: '' },
+        { AVISO_EQUIPO: '0981000002' },
+        { AVISO_HORARIO: '22-6' },
+        { AVISO_MAX_POR_HORA: '0' },
+        { AVISO_ESPERA_S: 'tres' },
+        { MCP_TIMEZONE: 'America/Capiata' },
     ]
     for (const env of casos) {
         Object.assign(process.env, envBase, env)
         assert.ok(configAviso().falta, JSON.stringify(env))
         llega(GRUPO, CLIENTE, 'no anda', T0)
         await revisarAvisos(T0 + 10 * MIN)
+        for (const k of Object.keys(env)) delete process.env[k]
     }
+    process.env.MCP_TIMEZONE = 'America/Asuncion'
     for (const k of Object.keys(envBase)) delete process.env[k]
     assert.deepEqual(configAviso(), { falta: null })
-    assert.equal(arrancarAvisos(), null)
+    assert.equal(arrancarAvisos(() => null), null)
     assert.equal(pedidos.length, 0)
 })

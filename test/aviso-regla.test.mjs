@@ -8,19 +8,22 @@ const MIN = 60_000
 const m = (de, texto, min, extra = {}) => ({ de, tipo: 'texto', texto, cuando: min * MIN, llegada: min * MIN, ...extra })
 
 test('un cierre de charla no espera respuesta', () => {
-    for (const texto of ['ok', 'Oka', 'Gracias!', 'Muchísimas gracias 🙌', 'Dale, perfecto', '👍', '🙌🙌', 'jajaja', 'De nada', '...']) {
+    for (const texto of ['ok', 'Oka', 'Gracias!', 'Muchísimas gracias 🙌', 'Dale, perfecto', '👍', '🙌🙌', 'jajaja', 'De nada', 'Listo! Gracias', 'todo bien', '...']) {
         assert.equal(esTrivial({ tipo: 'texto', texto }), true, texto)
     }
     assert.equal(esTrivial({ tipo: 'sticker', texto: null }), true)
-    assert.equal(esTrivial({ tipo: 'pinInChat', texto: null }), true)
+    for (const tipo of ['pinInChat', 'encReaction', 'gif', 'álbum']) assert.equal(esTrivial({ tipo, texto: null }), true, tipo)
 })
 
 test('un pedido, una pregunta corta, un sí, una foto o un audio sí esperan', () => {
     const casos = [
         'no me deja cobrar', 'ok?', '¿listo?', 'Si', 'no', 'gracias, pero sigue sin andar', 'buen día', '2', 'dale avisame cuando esté',
+        'nada', 'mil', 'listo', 'спасибо, не работает',
     ]
     for (const texto of casos) assert.equal(esTrivial({ tipo: 'texto', texto }), false, texto)
-    assert.equal(esTrivial({ tipo: 'imagen', texto: null }), false)
+    // Un tipo que no conocemos (una videonota, un pedido) también: ante la duda se avisa.
+    for (const tipo of ['imagen', 'ptv', 'order', 'encuesta']) assert.equal(esTrivial({ tipo, texto: null }), false, tipo)
+    assert.equal(esTrivial({ tipo: 'gif', texto: 'esto me sale siempre' }), false)
     assert.equal(esTrivial({ tipo: 'imagen', texto: 'ok' }), false)
     assert.equal(esTrivial({ tipo: 'nota de voz', texto: '(12 s, sin transcribir)' }), false)
 })

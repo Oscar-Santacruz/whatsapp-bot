@@ -88,7 +88,7 @@ Defaults documentados al lado de cada variable:
 | `AVISO_EQUIPO` / `AVISO_IGNORAR` | — | Números o `@lid` separados por coma. Equipo: lo que mandan cuenta como respuesta (la propia sesión siempre cuenta). Ignorar: ni preguntan ni responden (avisos automáticos en los grupos). |
 | `AVISO_ESPERA_S` | `180` | Segundos sin respuesta antes de avisar (mínimo 30). |
 | `AVISO_HORARIO` | `8-21` | Horas en que se avisa, en `MCP_TIMEZONE`. Lo de la noche sale junto a la mañana. |
-| `AVISO_MAX_POR_HORA` | `10` | Tope de señales por hora. La API acepta 30 por rutina, y cada una abre una sesión que gasta del plan. |
+| `AVISO_MAX_POR_HORA` | `10` | Tope de señales por hora, de 1 a 30. La API acepta 30 por rutina, y cada una abre una sesión que gasta del plan. |
 | `RATE_LIMIT_TRUST_PROXY` | `loopback, linklocal, uniquelocal` | Valor de `trust proxy` de Express: de quién se cree `X-Forwarded-For` para saber la IP del pedido. Con el default, solo de una dirección local o privada (el balanceador de Render, los contenedores de Oracle). |
 | `RATE_LIMIT_AUTH_FALLOS` | `10` | Respuestas 401 (API o MCP) que aguanta una IP por ventana. Pasado eso, esa IP recibe 429 en todo (salvo `/health`) y gana una prueba más cada `ventana / fallos`. `0` lo apaga. |
 | `RATE_LIMIT_AUTH_VENTANA_S` | `900` | Ventana de esos fallos, en segundos. |
@@ -122,11 +122,13 @@ Defaults documentados al lado de cada variable:
 
 ## Señal a Claude cuando un cliente queda sin respuesta (lib/aviso-clientes.js, lib/aviso-regla.js)
 - Pedida por el dueño del número personal el 23/12/2026, para no repasar los grupos cada hora. Cada 30 s mira en `message_store` los grupos de `AVISO_GRUPOS`; si un cliente escribió algo que espera respuesta y en `AVISO_ESPERA_S` no contestó nadie del equipo, hace `POST https://api.anthropic.com/v1/claude_code/routines/<AVISO_RUTINA_ID>/fire`. Claude lee el chat por el MCP y le propone la respuesta al dueño. **Esto no manda nada por WhatsApp.**
-- **Qué sale**: el jid del grupo, cuántos mensajes esperan y desde qué hora. Nunca texto, nombres ni números (lo cubre `test/aviso-clientes.test.mjs`). El host está fijo en el código. No sumar datos al cuerpo sin que lo pida el dueño de la sesión.
-- **Qué espera respuesta** (`esTrivial`): todo lo que tenga contenido, salvo un cierre de charla ("ok", "gracias", un emoji, un sticker). "Sí" y "no" cuentan, porque suelen contestar una pregunta. Ante la duda se avisa.
-- **Qué cuenta como respuesta**: lo que manda la propia sesión o alguien de `AVISO_EQUIPO`, también una reacción.
+- **Qué sale**: el orgId de la sesión, la zona horaria, el jid del grupo, cuántos mensajes esperan y desde qué hora. Nunca texto, nombres ni el número de quien escribió (lo cubre `test/aviso-clientes.test.mjs`). Ojo: el jid de un grupo viejo (`<número>-<fecha>@g.us`) lleva adentro el número de quien lo creó. El host está fijo en el código. No sumar datos al cuerpo sin que lo pida el dueño de la sesión.
+- **Qué espera respuesta** (`esTrivial`): todo lo que tenga contenido, salvo un cierre de charla ("ok", "gracias", un emoji, un sticker). "Sí", "no" y "listo" cuentan, porque suelen contestar algo nuestro. Un tipo de mensaje desconocido también: ante la duda se avisa.
+- **Qué cuenta como respuesta**: lo que manda la propia sesión o alguien de `AVISO_EQUIPO`, también una reacción. En los grupos con `@lid` el número sale de `participantAlt`, que `whatsapp.js` guarda en `chat_names` con cada mensaje (`guardarLidDeParticipante`): Baileys no emite `lid-mapping.update` para esos.
+- Con la sesión caída, o conectada hace menos de un minuto, no se avisa: puede faltar lo que se contestó desde el teléfono.
 - Todos los grupos que toca avisar van en una sola señal. Un grupo recién avisado no se repite hasta pasar el triple de la espera, y solo si el cliente volvió a escribir. La marca vive en la tabla `avisos_clientes`: un reinicio no repite.
-- La API no tiene clave de idempotencia. Si la señal falla o no se sabe si entró, se reintenta (1, 2, 4… hasta 10 min, o lo que diga `Retry-After`): puede haber un aviso doble, no uno perdido. Cada fallo queda en el log (`la señal no salió`). Con la rutina en pausa la API responde 400.
+- La API no tiene clave de idempotencia. Si la señal falla o no se sabe si entró, se reintenta (1, 2, 4… hasta 10 min, o lo que diga `Retry-After`): puede haber un aviso doble, no uno perdido. Cada fallo queda en el log (`la señal no salió`). Con la rutina en pausa la API responde 400. El pendiente se guarda mientras el mensaje siga en el store (7 días).
+- Una variable `AVISO_*` que no se entiende apaga el aviso entero y el log dice cuál (`[aviso] apagado: falta …`).
 
 ## Límites de tasa de entrada (lib/rate-limit.js)
 - Lo que pasa un límite responde **429 con `Retry-After`** (segundos) y `{ code: 'RATE_LIMITED', error, retryAfter }`. Es distinto del anti-ban de la cola (abajo): ese espacia lo que **sale** a WhatsApp y nunca rechaza; esto frena lo que **entra**.

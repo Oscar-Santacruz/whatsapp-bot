@@ -1225,5 +1225,5 @@ app.listen(PORT, () => {
     resumeAllWorkers()
     startPayloadPurge()
     startMemoryMonitor()
-    arrancarAvisos()
+    arrancarAvisos(getSession)
 })
