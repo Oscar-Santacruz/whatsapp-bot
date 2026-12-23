@@ -239,6 +239,16 @@ test('un mensaje tardío no hereda el no que Jev dio por otro', async () => {
     assert.equal(preguntas.length, 2)
 })
 
+test('dos chats con el mismo id de mensaje: el no de uno no pisa el sí del otro', async () => {
+    process.env.TYPESAFE_API_KEY = 'clave-jev'
+    const poner = (chat, texto) => insertar.run(chat, 'REPETIDO', 0, JSON.stringify({ conversation: texto }), CLIENTE, T0, T0)
+    poner(GRUPO, 'no puedo facturar')
+    poner(OTRO, 'quedó perfecto')
+    responderJev = () => jevDice(preguntas.at(-1).init.body.includes('no puedo facturar') ? 0.99 : 0.01)()
+    await revisarAvisos(T0 + 3 * MIN)
+    assert.deepEqual(JSON.parse(pedidos[0].texto).chats.map((c) => c.chat), [GRUPO])
+})
+
 test('un mensaje ya decidido que WhatsApp reentrega no avisa de nuevo', async () => {
     llega(GRUPO, CLIENTE, 'no anda', T0)
     await revisarAvisos(T0 + 3 * MIN)
@@ -275,7 +285,7 @@ test('clientes_aviso dice si el aviso anda: apagado, con Jev y con la última fa
     const ver = async () => JSON.parse((await atenderMensaje({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'clientes_aviso', arguments: {} } })).result.content[0].text).aviso
     delete process.env.AVISO_RUTINA_TOKEN
     arrancarAvisos(() => ({ isConnected: true }))
-    assert.deepEqual(await ver(), { activo: false, motivo: 'falta AVISO_RUTINA_TOKEN', conJev: false, ultimaSenal: null, ultimaFalla: null })
+    assert.deepEqual(await ver(), { activo: false, motivo: 'falta AVISO_RUTINA_TOKEN', conJev: false, sesionConectada: true, ultimaSenal: null, ultimaFalla: null, ultimaFallaJev: null })
     process.env.AVISO_RUTINA_TOKEN = TOKEN
     process.env.TYPESAFE_API_KEY = 'clave-jev'
     clearInterval(arrancarAvisos(() => ({ isConnected: true })))
@@ -288,6 +298,23 @@ test('clientes_aviso dice si el aviso anda: apagado, con Jev y con la última fa
     responder = okRutina
     await revisarAvisos(T0 + 5 * MIN)
     assert.equal((await ver()).ultimaFalla, null)
+})
+
+test('clientes_aviso muestra la sesión caída, a Jev fallando y un error interno', async (t) => {
+    const { estado } = await import('../lib/aviso-lista.js')
+    process.env.TYPESAFE_API_KEY = 'clave-jev'
+    llega(GRUPO, CLIENTE, 'no anda', T0)
+    responderJev = () => new Response('no', { status: 401 })
+    await revisarAvisos(T0 + 3 * MIN)
+    assert.equal(estado.sesionConectada, true)
+    assert.match(estado.ultimaFallaJev.motivo, /401/)
+    t.mock.method(JSON, 'stringify', () => { throw new Error('roto') })
+    await revisarAvisos(T0 + 30 * MIN)
+    t.mock.restoreAll()
+    assert.match(estado.ultimaFalla.motivo, /error interno \(roto\)/)
+    clearInterval(arrancarAvisos(() => null))
+    await revisarAvisos(T0 + 31 * MIN)
+    assert.equal(estado.sesionConectada, false)
 })
 
 test('si no se puede preparar la base, el aviso queda apagado y el bot sigue', (t) => {

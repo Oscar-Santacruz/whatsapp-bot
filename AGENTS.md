@@ -133,7 +133,8 @@ Defaults documentados al lado de cada variable:
 - Todos los chats que toca avisar van en una sola señal. Un chat recién avisado no se repite hasta pasar el triple de la espera, y solo si el cliente volvió a escribir. La marca vive en la tabla `avisos_clientes`: un reinicio no repite.
 - La API no tiene clave de idempotencia. Si la señal falla o no se sabe si entró, se reintenta (1, 2, 4… hasta 10 min, o lo que diga `Retry-After`): puede haber un aviso doble, no uno perdido. Cada fallo queda en el log (`la señal no salió`). Con la rutina en pausa la API responde 400. El pendiente se guarda mientras el mensaje siga en el store (7 días).
 - **Para saber si anda**: `clientes_aviso` con acción `ver` muestra si está activo (y si no, qué falta), si usa Jev, la última señal y la última falla. Un número recién agregado se mira desde ese momento.
-- Lo que sale por `/send-sync` no pasa por la cola, así que no se reconoce como automático.
+- Límites conocidos: lo que sale por `/send-sync` no pasa por la cola, así que no se reconoce como automático; y un mensaje que el cliente edita se mira con el texto original.
+- `scripts/medir-jev.mjs` corre dentro del contenedor del bot y con 6.000 mensajes usó 196 MB en la prueba: antes, mirar que haya memoria libre.
 - Una variable `AVISO_*` que no se entiende apaga el aviso entero y el log dice cuál (`[aviso] apagado: falta …`).
 
 ## Límites de tasa de entrada (lib/rate-limit.js)

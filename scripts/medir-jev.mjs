@@ -89,6 +89,7 @@ async function repasar(decidir) {
     const inicio = mensajes[0].created_at - PASO_MS
     const fin = mensajes.at(-1).created_at + 24 * 60 * PASO_MS
     for (let t = inicio; t <= fin; t += PASO_MS) {
+        await new Promise(setImmediate) // para que Ctrl+C corte y borre la copia
         while (i < mensajes.length && mensajes[i].created_at <= t) insMensaje.run(mensajes[i++])
         const h = Number(hora(t).slice(11, 13))
         const enHora = h >= cfg.horario.desde && h < cfg.horario.hasta
