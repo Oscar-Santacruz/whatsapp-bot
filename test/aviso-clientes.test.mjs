@@ -85,7 +85,7 @@ beforeEach(async () => {
     db.exec('DELETE FROM outgoing_queue')
     db.exec('DELETE FROM avisos_lista')
     db.exec('DELETE FROM avisos_miembros')
-    metas = {}
+    metas = { [AJENO]: enGrupo('595981000099@s.whatsapp.net') }
     lecturas = 0
     agregarALista('personal', [GRUPO, OTRO], 'cliente', T0 - 3 * MIN)
     agregarALista('personal', ['595981000002'], 'equipo')
@@ -302,7 +302,7 @@ test('clientes_aviso dice si el aviso anda: apagado, con Jev y con la última fa
     arrancarAvisos(() => ({ isConnected: true }))
     const { gruposLeidos, ...apagado } = await ver()
     assert.ok(gruposLeidos)
-    assert.deepEqual(apagado, { activo: false, motivo: 'falta AVISO_RUTINA_TOKEN', conJev: false, sesionConectada: true, ultimaSenal: null, ultimaFalla: null, ultimaFallaJev: null })
+    assert.deepEqual(apagado, { activo: false, motivo: 'falta AVISO_RUTINA_TOKEN', conJev: false, sesionConectada: true, ultimaSenal: null, ultimaFalla: null, ultimaFallaJev: null, miembrosSinNumero: 0 })
     process.env.AVISO_RUTINA_TOKEN = TOKEN
     process.env.TYPESAFE_API_KEY = 'clave-jev'
     clearInterval(arrancarAvisos(() => ({ isConnected: true })))
@@ -368,7 +368,7 @@ test('si los grupos no se pueden leer, o falta un número, no se deja de mirar a
     const ANA = '595981000050@s.whatsapp.net'
     metas = { [GRUPO]: enGrupo(ANA) }
     await revisarAvisos(T0 + 60 * MIN)
-    const respuestas = [() => { throw new Error('rate-overlimit') }, () => null, () => ({}), () => ({ [GRUPO]: enGrupo() }), () => ({ [GRUPO]: enGrupo('777777777777777@lid') })]
+    const respuestas = [() => { throw new Error('rate-overlimit') }, () => null, () => ({}), () => ({ [AJENO]: enGrupo(ANA) }), () => ({ [GRUPO]: enGrupo() }), () => ({ [GRUPO]: enGrupo('777777777777777@lid') })]
     for (const [i, r] of respuestas.entries()) {
         metas = r
         await revisarAvisos(T0 + (125 + i * 65) * MIN)
@@ -381,6 +381,65 @@ test('si los grupos no se pueden leer, o falta un número, no se deja de mirar a
     t.mock.timers.tick(15_000)
     await pasada
     assert.ok(chatsVigilados('personal').includes(ANA))
+})
+
+test('quien sale del grupo deja de mirarse aunque quede otro sin número, solo el dueño, o el dueño ya no esté', async () => {
+    const ANA = '595981000050@s.whatsapp.net'
+    const conLid = { id: '555555555555555@lid', phoneNumber: ANA }
+    const otras = { [AJENO]: enGrupo('595981000099@s.whatsapp.net') }
+    const salidas = [
+        [{ [GRUPO]: enGrupo('777777777777777@lid') }, 1],
+        [{ [GRUPO]: enGrupo('595981000099@s.whatsapp.net') }, 1],
+        [otras, 3],
+    ]
+    let min = 60
+    for (const [despues, veces] of salidas) {
+        metas = { [GRUPO]: enGrupo(conLid) }
+        await revisarAvisos(T0 + min * MIN)
+        assert.ok(chatsVigilados('personal').includes(ANA))
+        metas = despues
+        for (let i = 0; i < veces; i++) await revisarAvisos(T0 + (min += 61) * MIN)
+        assert.ok(!chatsVigilados('personal').includes(ANA), JSON.stringify(despues))
+        min += 61
+    }
+})
+
+test('quien pasa de un grupo de clientes a otro conserva lo pendiente y no repite lo avisado', async () => {
+    const ANA = '595981000050@s.whatsapp.net'
+    metas = { [GRUPO]: enGrupo(ANA), [OTRO]: enGrupo('595981000099@s.whatsapp.net') }
+    await revisarAvisos(T0 + 60 * MIN)
+    llega(ANA, null, 'ya avisado', T0 + 62 * MIN)
+    await revisarAvisos(T0 + 66 * MIN)
+    assert.equal(pedidos.length, 1)
+    llega(ANA, null, 'pendiente', T0 + 119 * MIN)
+    metas = { [GRUPO]: enGrupo('595981000099@s.whatsapp.net'), [OTRO]: enGrupo(ANA) }
+    await revisarAvisos(T0 + 121 * MIN)
+    await revisarAvisos(T0 + 123 * MIN)
+    assert.equal(pedidos.length, 2)
+    assert.equal(JSON.parse(pedidos[1].texto).chats[0].sinResponder, 1)
+})
+
+test('agregar otro grupo, o reiniciar, no pierde a quien acababa de entrar a uno que ya estaba', async () => {
+    const [ANA, BETO] = ['595981000050@s.whatsapp.net', '595981000051@s.whatsapp.net']
+    metas = { [GRUPO]: enGrupo('595981000099@s.whatsapp.net') }
+    await revisarAvisos(T0 + 60 * MIN)
+    metas = { [GRUPO]: enGrupo(ANA), [AJENO]: enGrupo(BETO) }
+    llega(ANA, null, 'recién entro', T0 + 80 * MIN)
+    llega(BETO, null, 'antes de ser cliente', T0 + 81 * MIN)
+    agregarALista('personal', [AJENO], 'cliente', T0 + 82 * MIN)
+    await revisarAvisos(T0 + 90 * MIN)
+    assert.deepEqual(JSON.parse(pedidos[0].texto).chats.map((c) => c.chat), [ANA])
+    // Reinicio: lo que estaba en memoria se pierde, la hora de la última lectura no.
+    const CARO = '595981000052@s.whatsapp.net'
+    llega(CARO, null, 'hola', T0 + 95 * MIN)
+    metas = { [GRUPO]: enGrupo(ANA, CARO), [AJENO]: enGrupo(BETO) }
+    const marcas = db.prepare('SELECT * FROM avisos_clientes').all()
+    __reiniciarAvisosParaTests()
+    for (const m of marcas) db.prepare(`INSERT INTO avisos_clientes (${Object.keys(m).join()}) VALUES (${Object.keys(m).map((k) => '@' + k).join()})`).run(m)
+    clearInterval(arrancarAvisos(() => ({ isConnected: true, sock })))
+    await revisarAvisos(T0 + 100 * MIN)
+    await revisarAvisos(T0 + 102 * MIN)
+    assert.deepEqual(JSON.parse(pedidos[1].texto).chats.map((c) => c.chat), [CARO])
 })
 
 test('quitar a alguien que está en un grupo de clientes dice que sigue, y con ignorar queda afuera', async () => {
