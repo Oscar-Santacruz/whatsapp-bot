@@ -64,6 +64,7 @@ import { montarMcp, setProveedorSesion as setProveedorSesionMcp } from './lib/mc
 import { setColaEnvio } from './lib/mcp-envio.js'
 import { maxBytesArchivo } from './lib/mcp-archivo.js'
 import { arrancarAvisos } from './lib/aviso-clientes.js'
+import { arrancarComprobantes } from './lib/comprobantes.js'
 import { servirPaginaVincular } from './lib/pagina-vincular.js'
 import { bloqueoPorFallosDeAuth, limitar } from './lib/rate-limit.js'
 
@@ -1226,4 +1227,5 @@ app.listen(PORT, () => {
     startPayloadPurge()
     startMemoryMonitor()
     arrancarAvisos(getSession)
+    arrancarComprobantes()
 })
