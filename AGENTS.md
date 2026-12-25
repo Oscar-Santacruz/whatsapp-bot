@@ -30,7 +30,7 @@ Antes de tocar uno de estos temas, abrí su archivo de `.claude/rules/` (no cuen
 El porqué de cada una está en su archivo.
 
 - Nunca dos bots con la misma sesión activa, y nunca `logout` para mudarla: desvincula el teléfono (`mudanza-de-sesion.md`).
-- No bajar `SEND_DELAY_MIN_MS` ni `SEND_DELAY_MAX_MS`: aumenta el riesgo de ban (`cola-de-envios.md`).
+- No bajar `SEND_DELAY_MIN_MS` ni `SEND_DELAY_MAX_MS`: aumenta el riesgo de ban (`variables-de-entorno.md`, `cola-de-envios.md`).
 - Ningún log lleva claves de WhatsApp ni secretos, y las listas de clientes no van al repo, que es público (`webhook-entrante.md`, `aviso-a-claude.md`).
 - `media` del webhook sigue siendo un objeto único, y nada opcional frena la entrega de un mensaje (`webhook-entrante.md`).
 - No sumar al MCP herramientas que escriban sin que lo pida el dueño de la sesión (`mcp.md`).
