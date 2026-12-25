@@ -3,15 +3,13 @@ on:
   workflow_dispatch:
 jobs:
   medir:
-    name: Medir ${{ matrix.os }} c${{ matrix.c }}
+    name: Medir ${{ matrix.os }} c${{ matrix.c }} n${{ matrix.n }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04-arm, ubuntu-latest]
-        c: [4, 8, 16, 40]
-        include:
-          - {os: oracle-ci, c: 8}
-          - {os: oracle-ci, c: 16}
+        os: [ubuntu-24.04-arm]
+        c: [16, 40]
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 8
     steps:
@@ -19,11 +17,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
-      - run: nproc; free -m; npm ci --omit=optional
+      - run: npm ci --omit=optional
       - run: |
-          set +e; for i in 1 2 3; do
-            s=$(date +%s.%N)
+          set +e
+          for i in 1 2 3; do
             node --expose-gc --test --test-force-exit --test-reporter=tap --test-concurrency=${{ matrix.c }} "test/*.test.mjs" > out$i.txt 2>&1; rc=$?
-            echo "vuelta $i rc=$rc $(echo "$(date +%s.%N)-$s" | bc 2>/dev/null || true) $(grep -E '^# (pass|fail|duration_ms)' out$i.txt | tr '\n' ' ')"
-            grep -A25 '^not ok' out$i.txt | head -60 || true
+            grep -oP '^(not )?ok \d+ - \K.*' out$i.txt | sort > n$i.txt
+            echo "vuelta $i rc=$rc $(grep -E '^# (tests|pass|fail|cancelled|duration_ms)' out$i.txt | tr '\n' ' ')"
+            grep -A25 '^not ok' out$i.txt | head -60
           done
+          sort -u n1.txt n2.txt n3.txt > todos.txt
+          for i in 1 2 3; do comm -23 todos.txt n$i.txt | sed "s/^/FALTA en $i: /"; done
