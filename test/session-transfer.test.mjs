@@ -201,6 +201,9 @@ test('si la sesión se cae mientras el release espera, la cola vuelve a pending 
     assert.notEqual(estado(despues), 'released')
     assert.equal(wa.isReleased('orgQ'), false)
     assert.equal(existsSync(authDir('orgQ')), true)
+    // El close la deja reconectando sola en 1 a 1,5 s: sin esto, ese socket a veces caía en el medio de otro test
+    // que cuenta sockets.
+    clearTimeout(wa.getSession('orgQ').reconnectTimer)
 })
 
 test('release de una sesión que no existe o no está conectada da un error claro', async () => {

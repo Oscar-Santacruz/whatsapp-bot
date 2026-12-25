@@ -1,28 +1,69 @@
 name: CI
+
+# En PRs, en main y a mano. Main se verifica para el CD en Oracle: el watcher de prod
+# (app-cd@whatsapp-bot-nuevo) solo despliega commits de main que vienen de una PR mergeada
+# y tienen este workflow (jobs Test y Build) en verde.
+# Test corre en los runners de GitHub, gratis y sin tope mientras el repo sea público: no hace fila con los CI de
+# Flota y KuSystem. Build corre en oracle-dev (pool oracle-ci de runner-up) porque usa su BuildKit y su registry.
+# Un merge a main con este workflow en verde reinicia el bot. Si la PR no cambia lo que corre en producción (docs, tests,
+# CI), el commit del merge lleva [skip ci] y no se despliega: ver "Merge sin despliegue" en AGENTS.md.
 on:
+  push:
+    branches:
+      - main
+  pull_request:
+    paths-ignore:
+      - "**/*.md"
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  medir:
-    name: Medir ${{ matrix.v }} n${{ matrix.n }}
-    strategy:
-      fail-fast: false
-      matrix:
-        v: [antes, despues]
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+  test:
+    name: Test
+    # arm64, como producción.
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
       - run: npm ci --omit=optional
-      - run: |
-          set +e
-          [ ${{ matrix.v }} = antes ] && f=test/session-transfer.test.mjs || f=test/session-transfer-nuevo.test.mjs
-          for r in 1 2; do
-            for i in $(seq 1 24); do node --expose-gc --test --test-force-exit --test-reporter=tap $f > o$r-$i.txt 2>&1 & done; wait
-          done
-          echo "resultado ${{ matrix.v }} corridas=$(ls o*.txt | wc -l) rojas=$(grep -lE '^# fail [1-9]' o*.txt | wc -l) incompletas=$(grep -LE '^# tests 21$' o*.txt | wc -l)"
-          grep -h '^not ok' o*.txt | sort | uniq -c
-          grep -hE '^# tests' o*.txt | sort | uniq -c
+      # Sin paso de build: se chequea la sintaxis y que los módulos carguen.
+      - run: for f in index.js lib/*.js; do node --check "$f"; done
+      - run: node -e "Promise.all(require('fs').readdirSync('lib').filter(f => f.endsWith('.js')).map(f => import('./lib/' + f))).then(() => { console.log('lib ok'); process.exit(0) }, e => { console.error(e); process.exit(1) })"
+      - run: npm test
+
+  build:
+    name: Build
+    runs-on: oracle-ci
+    timeout-minutes: 20
+    # Arma la imagen de producción en el BuildKit de oracle-dev.
+    # En push a main la sube al registry de oracle-dev y deja el digest en una anotación "image":
+    # app-cd despliega solo ese digest, leído del job Build del run verificado. En PRs solo compila.
+    env:
+      BUILDKIT_VERSION: v0.34.2
+      BUILDKIT_SHA256: a4ad483a33b2f1544c5ccce1c5956c559e1a6e84b8bf6cedd847d695885237a3
+      IMAGE: whatsapp-bot-nuevo
+      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar buildctl
+        run: |
+          f="buildkit-$BUILDKIT_VERSION.linux-arm64.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$f" "https://github.com/moby/buildkit/releases/download/$BUILDKIT_VERSION/$f"
+          echo "$BUILDKIT_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" bin/buildctl
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Build de la imagen
+        run: |
+          buildctl --addr tcp://172.17.0.1:1234 build             --frontend dockerfile.v0 --local context=. --local dockerfile=.             --output "type=image,name=registry:5000/$IMAGE:$GITHUB_SHA,push=$PUSH"             --metadata-file "$RUNNER_TEMP/meta.json"
+      - name: Publicar el digest
+        if: env.PUSH == 'true'
+        run: |
+          digest=$(grep -oE '"containerimage.digest": *"sha256:[0-9a-f]{64}"' "$RUNNER_TEMP/meta.json" | grep -oE 'sha256:[0-9a-f]{64}')
+          test -n "$digest"
+          echo "::notice title=image::$IMAGE@$digest"
