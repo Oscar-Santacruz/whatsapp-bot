@@ -31,8 +31,9 @@ dispara el deploy solo. Para saltarlo en un commit (docs, etc), incluir
 No hay paso de build (`npm start` directo desde `index.js`).
 
 ### Oracle (instancia nueva, en migración)
-- El contenedor `whatsapp-bot-nuevo` en el server Oracle se despliega solo con `app-cd@whatsapp-bot-nuevo.timer`: toma el último commit de `main` **si vino de una PR mergeada** y el workflow `ci.yml` (jobs `Test` y `Build`, en `oracle-ci`) pasó. Un push directo a `main` lo despliega Render pero **no** Oracle: los cambios van por PR.
+- El contenedor `whatsapp-bot-nuevo` en el server Oracle se despliega solo con `app-cd@whatsapp-bot-nuevo.timer`: toma el último commit de `main` **si vino de una PR mergeada** y el workflow `ci.yml` (job `Test` en un runner de GitHub y job `Build` en `oracle-ci`) pasó. Un push directo a `main` lo despliega Render pero **no** Oracle: los cambios van por PR.
 - El deploy es `deploy-single` (una sola instancia: para el contenedor viejo y después arranca el nuevo, nunca dos con la misma sesión). Si `/health` no vuelve con al menos las mismas sesiones conectadas, vuelve solo a la imagen anterior. Rollback a mano: `sudo deploy-single whatsapp-bot-nuevo rollback`. Detalle en el repo `oracle-server`.
+- **Merge sin despliegue**: cada merge a `main` con el CI en verde reinicia el bot y corta WhatsApp unos segundos, aunque solo cambie un doc. Si la PR no toca lo que corre en producción (docs, `test/`, `.github/`), poné `[skip ci] [skip render]` en el mensaje del squash: sin corrida de push, `app-cd` no despliega y el cambio viaja con el próximo merge de código. Antes, dos cosas: el CI de la PR en verde (si es solo docs no corre) y el último merge de código ya desplegado, porque `app-cd` mira solo la punta de `main` y lo dejaría sin salir hasta el merge siguiente.
 
 ## Reglas de commits
 - Conventional commits (`feat:`, `fix:`, `chore:`, etc) con scope cuando aplique (`feat(queue): ...`).

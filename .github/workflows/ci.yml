@@ -3,7 +3,10 @@ name: CI
 # En PRs, en main y a mano. Main se verifica para el CD en Oracle: el watcher de prod
 # (app-cd@whatsapp-bot-nuevo) solo despliega commits de main que vienen de una PR mergeada
 # y tienen este workflow (jobs Test y Build) en verde.
-# Corre en los runners self-hosted de oracle-dev (pool oracle-ci de runner-up).
+# Test corre en los runners de GitHub, gratis y sin tope mientras el repo sea público: no hace fila con los CI de
+# Flota y KuSystem. Build corre en oracle-dev (pool oracle-ci de runner-up) porque usa su BuildKit y su registry.
+# Un merge a main con este workflow en verde reinicia el bot. Si la PR no cambia lo que corre en producción (docs, tests,
+# CI), el commit del merge lleva [skip ci] y no se despliega: ver "Merge sin despliegue" en AGENTS.md.
 on:
   push:
     branches:
@@ -20,22 +23,25 @@ concurrency:
 jobs:
   test:
     name: Test
-    runs-on: oracle-ci
-    timeout-minutes: 15
+    # arm64, como producción.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
-          cache: npm
       - run: npm ci --omit=optional
+      # Sin paso de build: se chequea la sintaxis y que los módulos carguen.
+      - run: for f in index.js lib/*.js; do node --check "$f"; done
+      - run: node -e "Promise.all(require('fs').readdirSync('lib').filter(f => f.endsWith('.js')).map(f => import('./lib/' + f))).then(() => { console.log('lib ok'); process.exit(0) }, e => { console.error(e); process.exit(1) })"
       - run: npm test
 
   build:
     name: Build
     runs-on: oracle-ci
     timeout-minutes: 20
-    # Además de los chequeos, arma la imagen de producción en el BuildKit de oracle-dev.
+    # Arma la imagen de producción en el BuildKit de oracle-dev.
     # En push a main la sube al registry de oracle-dev y deja el digest en una anotación "image":
     # app-cd despliega solo ese digest, leído del job Build del run verificado. En PRs solo compila.
     env:
@@ -45,14 +51,6 @@ jobs:
       PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: npm
-      - run: npm ci --omit=optional
-      # Sin paso de build: se chequea la sintaxis y que los módulos carguen.
-      - run: for f in index.js lib/*.js; do node --check "$f"; done
-      - run: node -e "Promise.all(require('fs').readdirSync('lib').filter(f => f.endsWith('.js')).map(f => import('./lib/' + f))).then(() => { console.log('lib ok'); process.exit(0) }, e => { console.error(e); process.exit(1) })"
       - name: Instalar buildctl
         run: |
           f="buildkit-$BUILDKIT_VERSION.linux-arm64.tar.gz"
