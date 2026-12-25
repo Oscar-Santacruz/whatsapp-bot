@@ -3,14 +3,13 @@ on:
   workflow_dispatch:
 jobs:
   medir:
-    name: Medir ${{ matrix.os }} c${{ matrix.c }} n${{ matrix.n }}
+    name: Medir ${{ matrix.v }} n${{ matrix.n }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04-arm]
-        c: [16, 40]
+        v: [antes, despues]
         n: [1, 2, 3, 4, 5, 6, 7, 8, 9]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
@@ -20,11 +19,10 @@ jobs:
       - run: npm ci --omit=optional
       - run: |
           set +e
-          for i in 1 2 3; do
-            node --expose-gc --test --test-force-exit --test-reporter=tap --test-concurrency=${{ matrix.c }} "test/*.test.mjs" > out$i.txt 2>&1; rc=$?
-            grep -oP '^(not )?ok \d+ - \K.*' out$i.txt | sort > n$i.txt
-            echo "vuelta $i rc=$rc $(grep -E '^# (tests|pass|fail|cancelled|duration_ms)' out$i.txt | tr '\n' ' ')"
-            grep -A25 '^not ok' out$i.txt | head -60
+          [ ${{ matrix.v }} = antes ] && f=test/session-transfer.test.mjs || f=test/session-transfer-nuevo.test.mjs
+          for r in 1 2; do
+            for i in $(seq 1 24); do node --expose-gc --test --test-force-exit --test-reporter=tap $f > o$r-$i.txt 2>&1 & done; wait
           done
-          sort -u n1.txt n2.txt n3.txt > todos.txt
-          for i in 1 2 3; do comm -23 todos.txt n$i.txt | sed "s/^/FALTA en $i: /"; done
+          echo "resultado ${{ matrix.v }} corridas=$(ls o*.txt | wc -l) rojas=$(grep -lE '^# fail [1-9]' o*.txt | wc -l) incompletas=$(grep -LE '^# tests 21$' o*.txt | wc -l)"
+          grep -h '^not ok' o*.txt | sort | uniq -c
+          grep -hE '^# tests' o*.txt | sort | uniq -c
