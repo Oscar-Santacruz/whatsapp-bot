@@ -460,7 +460,7 @@ app.post('/send-document', auth('envio'), async (req, res) => {
 
 app.post('/send-image', auth('envio'), async (req, res) => {
     try {
-        const { phone, file, mimetype, caption, orgId, quotedMessageId, quotedJobId } = req.body
+        const { phone, file, mimetype, caption, orgId, quotedMessageId, quotedJobId, preview } = req.body
         if (!phone || !file || !orgId) {
             return res.status(400).json({ error: 'Missing phone, file, or orgId' })
         }
@@ -471,7 +471,7 @@ app.post('/send-image', auth('envio'), async (req, res) => {
         }
 
         const jobId = enqueueImage({
-            orgId, phone, file, mimetype, caption,
+            orgId, phone, file, mimetype, caption, preview,
             quotedMessageId,
             quotedJobId: envioCitado(quotedJobId),
         })
