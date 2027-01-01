@@ -47,7 +47,7 @@ Defaults documentados al lado de cada variable:
 | `RATE_LIMIT_TRUST_PROXY` | `loopback, linklocal, uniquelocal` | Valor de `trust proxy` de Express: de quién se cree `X-Forwarded-For` para saber la IP del pedido. Con el default, solo de una dirección local o privada (el balanceador de Render, los contenedores de Oracle). |
 | `RATE_LIMIT_AUTH_FALLOS` | `10` | Respuestas 401 (API o MCP) que aguanta una IP por ventana. Pasado eso, esa IP recibe 429 en todo (salvo `/health`) y gana una prueba más cada `ventana / fallos`. `0` lo apaga. |
 | `RATE_LIMIT_AUTH_VENTANA_S` | `900` | Ventana de esos fallos, en segundos. |
-| `RATE_LIMIT_ENVIO_POR_MIN` | `300` | Por org: `/send`, `/send-image`, `/send-document`, `/send-video`, `/send-audio`, `/send-sticker`, `/send-location`, `/send-batch`, `/delete`, `/publish-status`. |
+| `RATE_LIMIT_ENVIO_POR_MIN` | `300` | Por org: `/send`, `/send-image`, `/send-document`, `/send-video`, `/send-audio`, `/send-sticker`, `/send-location`, `/send-contact`, `/send-batch`, `/delete`, `/message-action`, `/publish-status`. |
 | `RATE_LIMIT_SEND_SYNC_POR_MIN` | `10` | Por org: `/send-sync` (sin cola ni anti-ban). |
 | `RATE_LIMIT_PRESENCIA_POR_MIN` | `120` | Por org: `/presence`. |
 | `RATE_LIMIT_CONSULTA_WA_POR_MIN` | `60` | Por org: `/profile-picture`, `/groups`, `/group-participants` (le preguntan a WhatsApp). |
