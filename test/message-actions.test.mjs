@@ -97,7 +97,8 @@ test('reenvía solo el contenido visible, con los bytes del archivo enteros', as
 
     // Con el armador real de Baileys: es lo que va a salir.
     const sale = await generateWAMessageContent(llamadas[0].content, {})
-    assert.deepEqual(Object.keys(sale.toJSON()), ['imageMessage'])
+    // Baileys le agrega `messageContextInfo`; lo del grupo no viaja.
+    assert.deepEqual(Object.keys(sale.toJSON()).filter((k) => k !== 'messageContextInfo'), ['imageMessage'])
     assert.deepEqual(Buffer.from(sale.imageMessage.mediaKey), mediaKey)
     assert.equal(sale.imageMessage.caption, 'foto')
     assert.equal(sale.imageMessage.contextInfo.isForwarded, true)
