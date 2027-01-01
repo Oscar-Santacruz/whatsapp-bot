@@ -300,7 +300,7 @@ const envioCitado = (valor) => (Number.isInteger(valor) && valor > 0 ? valor : n
 
 app.post('/send', auth('envio'), async (req, res) => {
     try {
-        const { phone, message, orgId, quotedMessageId, quotedJobId } = req.body
+        const { phone, message, orgId, quotedMessageId, quotedJobId, quoteRequired } = req.body
         if (!phone || !message || !orgId) {
             return res.status(400).json({ error: 'Missing phone, message, or orgId' })
         }
@@ -310,7 +310,11 @@ app.post('/send', auth('envio'), async (req, res) => {
             return res.status(503).json({ error: 'No session. Call /api/connect first.' })
         }
 
-        const jobId = enqueueText({ orgId, phone, message, quotedMessageId, quotedJobId: envioCitado(quotedJobId) })
+        const jobId = enqueueText({
+            orgId, phone, message, quotedMessageId, quotedJobId: envioCitado(quotedJobId),
+            // Sin esto, un mensaje que no se puede citar sale igual, suelto.
+            metadata: quoteRequired === true ? { quoteRequired: true } : null,
+        })
         res.status(202).json({ status: 'queued', jobId })
     } catch (error) {
         console.error(`[/send] Error:`, error.message)
@@ -372,6 +376,7 @@ app.post('/message-action', auth('envio'), async (req, res) => {
         const digitos = typeof phone === 'string' ? phone.replace(/\D/g, '') : ''
         const encontrado = await findChatMessage(session.sock, orgId, {
             jid, messageId, phoneJid: digitos ? `${digitos}@s.whatsapp.net` : null,
+            own: action === 'edit' || action === 'delete',
         })
         if (!encontrado) return res.status(410).json({ error: 'Message not stored for this chat' })
         const { key, message } = encontrado

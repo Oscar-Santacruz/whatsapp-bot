@@ -16,15 +16,20 @@ process.env.SEND_DELAY_MAX_MS = '0'
 const { db } = await import('../lib/db.js')
 const { saveMessage, getStoredMessage } = await import('../lib/store.js')
 const { contentToForward, findChatMessage, isEditable } = await import('../lib/message-actions.js')
-const { enqueueMessageAction, enqueueContact, setSocketProvider, vcardDe } = await import('../lib/queue.js')
+const { enqueueMessageAction, enqueueContact, enqueueText, handleServerRejection, setSocketProvider, vcardDe } = await import('../lib/queue.js')
+const { importSessionData } = await import('../lib/session-transfer.js')
+const { setOrgSettings } = await import('../lib/db.js')
 
 const GRUPO = '120363000000000000@g.us'
 const NUMERO = '595981123456@s.whatsapp.net'
 const LID = '107009177338054@lid'
 
 const llamadas = []
+// 888@lid y 777@lid quedaron anotados con nuestro propio número, como puede pasar con un eco propio.
+const NUMEROS = { [LID]: '595981123456:0@s.whatsapp.net', '888@lid': '595971000000:0@s.whatsapp.net', '777@lid': '595971000000:0@s.whatsapp.net' }
 const sock = {
-    signalRepository: { lidMapping: { getPNForLID: async (lid) => (lid === LID ? '595981123456:0@s.whatsapp.net' : null) } },
+    user: { id: '595971000000:12@s.whatsapp.net' },
+    signalRepository: { lidMapping: { getPNForLID: async (lid) => NUMEROS[lid] ?? null } },
     presenceSubscribe: async () => {},
     sendPresenceUpdate: async () => {},
     onWhatsApp: async (jid) => [{ exists: true, jid }],
@@ -51,6 +56,8 @@ test('encuentra el mensaje por el @lid o por el número del mismo chat, con la k
     saveMessage('org', { key: { remoteJid: NUMERO, id: 'A2', fromMe: true }, message: { conversation: 'chau' } })
     assert.equal(await buscar('999@lid', 'A2'), undefined)
     assert.equal((await buscar('999@lid', 'A2', NUMERO)).key.remoteJid, NUMERO)
+    // Si el chat ya se sabe cuál es, un número que no coincide no lo cambia.
+    assert.equal(await buscar('595991000000@s.whatsapp.net', 'A2', NUMERO), undefined)
 })
 
 test('no toma un mensaje de otro chat, de otra sesión, ni de un grupo sin participante', async () => {
@@ -67,6 +74,41 @@ test('no toma un mensaje de otro chat, de otra sesión, ni de un grupo sin parti
 test('el eco propio con nuestro número como alternativo no hace pasar un chat por otro', async () => {
     saveMessage('org', { key: { remoteJid: '888@lid', remoteJidAlt: NUMERO, id: 'C1', fromMe: true }, message: { conversation: 'x' } })
     assert.equal(await buscar(NUMERO, 'C1'), undefined)
+    assert.equal(await buscar('777@lid', 'C1'), undefined)
+})
+
+test('la key de un mensaje propio de grupo no lleva participante', async () => {
+    saveMessage('org', { key: { remoteJid: GRUPO, id: 'G1', fromMe: true }, participant: sock.user.id, message: { conversation: 'x' } })
+    assert.deepEqual((await buscar(GRUPO, 'G1')).key, { remoteJid: GRUPO, id: 'G1', fromMe: true })
+})
+
+test('para editar o borrar, un id repetido por el contacto no tapa al propio', async () => {
+    saveMessage('org', { key: { remoteJid: NUMERO, id: 'R1', fromMe: true }, message: { conversation: 'nuestro' } })
+    saveMessage('org', { key: { remoteJid: NUMERO, id: 'R1', fromMe: false }, message: { conversation: 'suyo' } })
+    assert.equal((await findChatMessage(sock, 'org', { jid: NUMERO, messageId: 'R1', own: true })).key.fromMe, true)
+})
+
+test('con la cita obligatoria, si no se puede citar no sale', async () => {
+    llamadas.length = 0
+    const con = enqueueText({ orgId: 'org', phone: NUMERO, message: 'sí, ese', quotedMessageId: 'NO-ESTA', metadata: { quoteRequired: true } })
+    assert.equal((await termina(con)).status, 'failed')
+    assert.deepEqual(llamadas, [])
+    assert.equal((await termina(enqueueText({ orgId: 'org', phone: NUMERO, message: 'hola', quotedMessageId: 'NO-ESTA' }))).status, 'sent')
+})
+
+test('una edición rechazada en un grupo no se reenvía', async () => {
+    setOrgSettings('org', { reenviarRechazos: true })
+    const key = { remoteJid: GRUPO, id: 'G1', fromMe: true }
+    const id = enqueueMessageAction({ orgId: 'org', kind: 'edit', phone: GRUPO, key, value: 'precio 100' })
+    await termina(id)
+    const salio = db.prepare(`SELECT sent_message_id AS s FROM outgoing_queue WHERE id = ?`).get(id).s
+    assert.equal((await handleServerRejection('org', sock, { remoteJid: GRUPO, id: salio, code: 479 })).action, 'failed')
+})
+
+test('una sesión que se muda lleva también estos envíos', () => {
+    const fila = (sourceId, kind) => ({ sourceId, phone: NUMERO, kind, message: '{}', created_at: Date.now() })
+    const r = importSessionData('mudada', { orgId: 'mudada', queue: ['text', 'contact', 'react', 'edit', 'forward'].map((k, i) => fila(i + 1, k)) })
+    assert.equal(r.queued, 5, JSON.stringify(r))
 })
 
 test('reacciona y edita en el chat exacto, y lo editado se guarda', async () => {
@@ -107,6 +149,7 @@ test('reenvía solo el contenido visible, con los bytes del archivo enteros', as
 test('no reenvía un mensaje de ver una vez, uno de un tipo desconocido ni uno que ya no está', async () => {
     assert.equal(contentToForward({ viewOnceMessageV2: { message: { imageMessage: { url: 'x' } } } }), null)
     assert.equal(contentToForward({ imageMessage: { url: 'x', viewOnce: true } }), null)
+    assert.equal(contentToForward({ ephemeralMessage: { message: { viewOnceMessageV2: { message: { imageMessage: { url: 'x' } } } } } }), null)
     assert.equal(contentToForward({ pollUpdateMessage: {} }), null)
     const r = await termina(enqueueMessageAction({ orgId: 'org', kind: 'forward', phone: NUMERO, key: { remoteJid: NUMERO, id: 'NO', fromMe: true } }))
     assert.equal(r.status, 'failed')
