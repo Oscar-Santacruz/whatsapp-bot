@@ -31,6 +31,8 @@ import {
     enqueueLocation,
     enqueueStatus,
     enqueueDelete,
+    enqueueMessageAction,
+    enqueueContact,
     cancelPending,
     cancelJob,
     listQueue,
@@ -44,6 +46,7 @@ import {
 } from './lib/queue.js'
 import { createBatch, getBatch } from './lib/batch.js'
 import { listStoredMessages, getStoredWaMessage } from './lib/store.js'
+import { contentToForward, findChatMessage, isEditable } from './lib/message-actions.js'
 import { validarItemsBatch } from './lib/batch-items.js'
 import {
     upsertInboundWebhook,
@@ -341,6 +344,55 @@ app.post('/delete', auth('envio'), (req, res) => {
     }
 })
 
+const ACCIONES_MENSAJE = new Set(['react', 'edit', 'delete', 'forward'])
+
+/**
+ * POST /message-action  { orgId, jid, messageId, action, phone?, emoji?, text?, to? }
+ *
+ * Reacciona (`emoji`; vacío saca la reacción), edita (`text`), borra para todos o reenvía (`to`) un mensaje
+ * de los últimos 7 días. `jid` es el chat del mensaje y `phone` su número, si se sabe: un privado puede
+ * haber llegado con `@lid`. Editar y borrar, solo lo propio. Responde 202 con el `jobId`.
+ * 410: el mensaje no está guardado o no es de ese chat. 422: no se puede hacer eso con ese mensaje.
+ */
+app.post('/message-action', auth('envio'), async (req, res) => {
+    try {
+        const { orgId, jid, messageId, action, phone, emoji, text, to } = req.body ?? {}
+        const esTexto = (v) => typeof v === 'string' && v.trim() !== ''
+        if (!esTexto(orgId) || !esTexto(messageId) || typeof jid !== 'string' || !/@(g\.us|s\.whatsapp\.net|lid)$/.test(jid)) {
+            return res.status(400).json({ error: 'orgId, messageId y jid completo del chat' })
+        }
+        if (!ACCIONES_MENSAJE.has(action)) return res.status(400).json({ error: 'action: react, edit, delete o forward' })
+        if (action === 'react' && (typeof emoji !== 'string' || emoji.length > 32)) return res.status(400).json({ error: 'react necesita emoji (vacío la saca)' })
+        if (action === 'edit' && !esTexto(text)) return res.status(400).json({ error: 'edit necesita text' })
+        if (action === 'forward' && !esTexto(to)) return res.status(400).json({ error: 'forward necesita to' })
+
+        const session = getSession(orgId)
+        if (!session?.sock) return res.status(503).json({ error: 'No session. Call /api/connect first.' })
+
+        const digitos = typeof phone === 'string' ? phone.replace(/\D/g, '') : ''
+        const encontrado = await findChatMessage(session.sock, orgId, {
+            jid, messageId, phoneJid: digitos ? `${digitos}@s.whatsapp.net` : null,
+        })
+        if (!encontrado) return res.status(410).json({ error: 'Message not stored for this chat' })
+        const { key, message } = encontrado
+        if ((action === 'edit' || action === 'delete') && !key.fromMe) return res.status(422).json({ error: 'Not an own message' })
+        if (action === 'edit' && !isEditable(message)) return res.status(422).json({ error: 'Only text messages can be edited' })
+        if (action === 'forward' && !contentToForward(message)) return res.status(422).json({ error: 'This kind of message cannot be forwarded' })
+
+        const jobId = action === 'delete'
+            ? enqueueDelete({ orgId, jid: key.remoteJid, messageId })
+            : enqueueMessageAction({
+                orgId, kind: action, key,
+                phone: action === 'forward' ? to : key.remoteJid,
+                value: action === 'react' ? emoji : action === 'edit' ? text : null,
+            })
+        res.status(202).json({ status: 'queued', jobId })
+    } catch (error) {
+        console.error('[/message-action] Error:', error.message)
+        res.status(500).json({ error: error.message })
+    }
+})
+
 /**
  * POST /api/queue/cancel  { orgId, jobId? }
  *
@@ -587,6 +639,24 @@ app.post('/send-location', auth('envio'), async (req, res) => {
         res.status(202).json({ status: 'queued', jobId })
     } catch (error) {
         console.error(`[/send-location] Error:`, error.message)
+        res.status(500).json({ error: error.message })
+    }
+})
+
+// POST /send-contact { orgId, phone, name, contactPhone } — una tarjeta de contacto.
+app.post('/send-contact', auth('envio'), (req, res) => {
+    try {
+        const { orgId, phone } = req.body ?? {}
+        const name = textoOpcional(req.body?.name)
+        const contactPhone = textoOpcional(req.body?.contactPhone)
+        if (!orgId || !phone) return res.status(400).json({ error: 'Missing phone or orgId' })
+        if (!name || !contactPhone || contactPhone.replace(/\D/g, '').length < 7) {
+            return res.status(400).json({ error: 'name and contactPhone are required' })
+        }
+        if (!getSession(orgId)) return res.status(503).json({ error: 'No session. Call /api/connect first.' })
+        res.status(202).json({ status: 'queued', jobId: enqueueContact({ orgId, phone, name, contactPhone }) })
+    } catch (error) {
+        console.error('[/send-contact] Error:', error.message)
         res.status(500).json({ error: error.message })
     }
 })

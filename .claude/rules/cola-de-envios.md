@@ -2,6 +2,7 @@
 paths:
   - "lib/queue.js"
   - "lib/quoted.js"
+  - "lib/message-actions.js"
   - "lib/batch*.js"
   - "test/queue-*.test.mjs"
   - "test/store-quoted.test.mjs"
@@ -35,3 +36,10 @@ paths:
 - `POST /delete` `{ orgId, items: [{ jid, messageId }] }` (hasta 200): borra para todos mensajes propios ya enviados. Cada ítem es un envío `kind = 'delete'` de la cola (misma pausa anti-ban, sin presencia ni resolución del número: `jid` tiene que ser el chat exacto). Devuelve un `jobId` por ítem para `GET /api/job/:jobId`. WhatsApp solo deja borrar para todos dentro de su ventana (unos 2 días).
 - `POST /api/queue/cancel` `{ orgId, jobId? }`: sin `jobId` lo `pending` de la sesión queda `failed` con `cancelado a mano`; con `jobId`, solo ese envío. No exige la sesión conectada: es para limpiar antes de volver a vincularla.
 - `GET /api/queue-summary` (cuánto espera por sesión) y `GET /api/queue/:orgId` (los `pending`/`sending`, sin el archivo y con el texto recortado a 300): los usa la pantalla de la cola del admin de flota.
+
+## Acciones sobre un mensaje que ya existe (lib/message-actions.js)
+- `POST /message-action` `{ orgId, jid, messageId, action, phone?, emoji?, text?, to? }`: `react` (emoji vacío la saca), `edit`, `delete` o `forward`. Lo usa KuSystem. Va por la cola y devuelve `jobId`.
+- La key del mensaje sale del store (7 días), nunca de quien llama: con otro jid WhatsApp acepta el envío y en los teléfonos no pasa nada. Solo vale si el mensaje es de ese chat (por jid, o por teléfono cuando uno de los dos es `@lid`), porque el id lo elige el teléfono que manda y dos chats pueden repetirlo. 410 si no está o es de otro chat.
+- Editar y borrar, solo mensajes propios (422), y editar solo textos. WhatsApp muestra la edición hasta unos 15 minutos después de mandado y el borrado hasta unos 2 días: fuera de eso sale igual y no cambia nada en los otros teléfonos. El plazo lo controla quien llama.
+- Reenviar lleva solo el contenido visible del mensaje: uno de grupo trae además claves de cifrado, y uno de ver una vez no se reenvía.
+- `POST /send-contact` `{ orgId, phone, name, contactPhone }`: una tarjeta de contacto.
